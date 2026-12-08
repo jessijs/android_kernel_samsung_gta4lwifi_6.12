@@ -154,6 +154,28 @@
 	reg = <0x0 0x60000000 0x0 0x3900000>;
 };
 
+/*
+ * Board clocks (upstream leaves the rates to the board). Without them the
+ * fixed clocks never register: qcom_wdt defers forever ("failed to get input
+ * clock") and cpufreq-hw computes every OPP as 0 Hz ("Failed to add OPPs").
+ */
+&xo_board {
+	clock-frequency = <19200000>;
+};
+
+&sleep_clk {
+	clock-frequency = <32764>;
+};
+
+/*
+ * Build 6 reached /init, but the splash went black when dispcc probed: its
+ * probe reprograms disp_cc_pll0, which feeds the MDP that is still scanning
+ * out the splash. Leave the display clocks to the bootloader in phase 1.
+ */
+&dispcc {
+	status = "disabled";
+};
+
 /* eMMC (stock: sdhci@4744000, 8-bit, non-removable) */
 &sdhc_1 {
 	non-removable;
