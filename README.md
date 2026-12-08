@@ -33,7 +33,7 @@ Reference for hardware details (read-only): the 4.19 tree
 
 | Phase | Goal | Status |
 |------:|------|--------|
-| 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | in progress |
+| 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
 | 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | |
 | 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | |
 | 4 | Touch, buttons, vibration | |
