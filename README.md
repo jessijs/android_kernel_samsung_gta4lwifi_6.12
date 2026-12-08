@@ -1,0 +1,56 @@
+# Linux 6.12 for Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500, gta4lwifi)
+
+Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
+SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
+The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
+
+This repository is **not** a full kernel tree. It is an *overlay*:
+
+```
+configs/gta4lwifi.fragment      kernel config on top of gki_defconfig
+configs/cmdline-phase1.txt      kernel command line written into boot.img
+dts/qcom/                       device tree for gta4lwifi (on top of upstream sm6115.dtsi)
+patches/                        patches applied to ACK (none yet)
+probe-init/init.c               tiny static /init used by the phase-1 boot image
+scripts/apply_overlay.sh        copies the overlay into an ACK checkout
+scripts/pack.py                 builds boot.img (header v2, stock layout) and dtbo.img
+.github/workflows/build.yml     CI build (GitHub Actions + ccache)
+docs/PHASE1.md                  how to back up, flash, collect logs and restore
+```
+
+CI fetches ACK from `android.googlesource.com/kernel/common`, applies the
+overlay, builds `Image.gz` + DTB with clang, and packs `boot.img`, `dtbo.img`
+and an Odin tar. Every push to `main` (or a `6.12-*` branch) triggers a build, and it can be started by hand from the Actions tab;
+artifacts are attached to the workflow run.
+
+Reference for hardware details (read-only): the 4.19 tree
+[jessijs/android_kernel_samsung_gta4l_js](https://github.com/jessijs/android_kernel_samsung_gta4l_js)
+(`16.0-enforcing-oneui9`), especially the decompiled stock DTs
+`arch/arm64/boot/dts/vendor/qcom/bengal.dtsi` (base, msm-id 0x1a1/0x1bc) and
+`P85946-qrd-overlay.dts` (dtbo, board-id 0x1000b).
+
+## Roadmap
+
+| Phase | Goal | Status |
+|------:|------|--------|
+| 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | in progress |
+| 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | |
+| 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | |
+| 4 | Touch, buttons, vibration | |
+| 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | |
+| 6 | Battery, charging, USB-C / PD | |
+| 7 | Audio (ADSP, LPASS, codec) | |
+| 8 | Cameras, sensors, extras | |
+| 9 | Tuning and packaging | |
+
+The big jump compared to devices that came with a GKI 5.4/5.10 kernel: the
+OneUI vendor on this tablet was built for a 4.19 downstream kernel (KGSL,
+SDE display, cnss2, audio kernel modules), so each subsystem must either be
+moved to its upstream driver + matching userspace, or have the downstream
+driver ported to 6.12.
+
+## Rules
+
+* One phase at a time; never break what already works.
+* Always keep ramoops working and keep backups of `boot` and `dtbo`.
+* Report problems with real logs (pstore, dmesg, logcat), not guesses.

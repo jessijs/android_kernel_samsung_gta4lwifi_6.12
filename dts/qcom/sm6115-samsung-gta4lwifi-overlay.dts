@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Minimal dtbo for gta4lwifi. The stock dtbo (P85946) only applies on top of
+ * the stock 4.19 base DTB, so the 6.12 kernel ships this empty overlay with
+ * the same board-id (stock: 0x1000b) so the bootloader finds a match.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	qcom,board-id = <0x1000b 0x0>;
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			samsung,k612-phase = "1";
+		};
+	};
+};
