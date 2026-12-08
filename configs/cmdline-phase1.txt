@@ -1,1 +1,1 @@
-console=tty0 loglevel=8 printk.devkmsg=on ignore_loglevel clk_ignore_unused pd_ignore_unused panic=0 fbcon=rotate:0 initcall_debug dyndbg="file drivers/base/dd.c +p"
+console=tty0 loglevel=8 printk.devkmsg=on ignore_loglevel clk_ignore_unused pd_ignore_unused panic=0 fbcon=rotate:0

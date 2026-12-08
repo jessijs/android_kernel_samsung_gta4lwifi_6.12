@@ -9,7 +9,10 @@
  *      (visible on screen via fbcon and saved in ramoops)
  *   3. saves the full dmesg + report to the "cache" partition
  *      (/cache/k612/boot.log) if the eMMC came up
- *   4. reboots into recovery (TWRP) so you can pull the logs
+ *   4. phase 2: starts a USB serial (CDC ACM) gadget with a busybox shell
+ *      on it; if a PC opens it, the init stays up (debug live, no TWRP
+ *      round trip). From that shell: "/init recovery" reboots to TWRP.
+ *   5. otherwise reboots into recovery (TWRP) so you can pull the logs
  *
  * Build: aarch64-linux-gnu-gcc -static -Os -o init init.c
  */
@@ -22,15 +25,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/klog.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #include <linux/reboot.h>
 
 #define WAIT_SECONDS 25
 #define SHOW_SECONDS 20
+#define USB_WAIT_SECONDS 90
+#define BUSYBOX "/bin/busybox"
 
 static int kmsg = -1;
 
@@ -197,10 +205,174 @@ static void save_log(void)
 	umount("/cache");
 }
 
-int main(void)
+
+static int write_str(const char *path, const char *val)
+{
+	int fd = open(path, O_WRONLY);
+	ssize_t r;
+
+	if (fd < 0) {
+		say("<4>k612: usb: open %s: %s", path, strerror(errno));
+		return -1;
+	}
+	r = write(fd, val, strlen(val));
+	close(fd);
+	if (r < 0) {
+		say("<4>k612: usb: write '%s' to %s: %s", val, path, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static void reboot_recovery(void)
+{
+	sync();
+	syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
+		LINUX_REBOOT_CMD_RESTART2, "recovery");
+	reboot(RB_AUTOBOOT);
+}
+
+/* configfs CDC ACM gadget on the first UDC; returns 0 if bound */
+static int usb_gadget_start(char *udc_state, size_t len)
+{
+	const char *g = "/sys/kernel/config/usb_gadget/k612";
+	char path[256], udc[64] = "";
+	DIR *d;
+	struct dirent *e;
+	int i;
+
+	mkdir("/sys/kernel/config", 0755);
+	if (mount("configfs", "/sys/kernel/config", "configfs", 0, NULL) && errno != EBUSY)
+		say("<4>k612: usb: mount configfs: %s", strerror(errno));
+
+	/* the UDC may probe late */
+	for (i = 0; i < 20 && !udc[0]; i++) {
+		d = opendir("/sys/class/udc");
+		if (d) {
+			while ((e = readdir(d)))
+				if (e->d_name[0] != '.') {
+					snprintf(udc, sizeof(udc), "%.60s", e->d_name);
+					break;
+				}
+			closedir(d);
+		}
+		if (!udc[0])
+			sleep(1);
+	}
+	if (!udc[0]) {
+		say("<4>k612: usb: no UDC found (dwc3 not probed?)");
+		return -1;
+	}
+	say("<5>k612: usb: UDC %s", udc);
+
+	mkdir(g, 0755);
+	snprintf(path, sizeof(path), "%s/idVendor", g);       write_str(path, "0x1d6b");
+	snprintf(path, sizeof(path), "%s/idProduct", g);      write_str(path, "0x0104");
+	snprintf(path, sizeof(path), "%s/strings/0x409", g);  mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/strings/0x409/manufacturer", g); write_str(path, "jessijs");
+	snprintf(path, sizeof(path), "%s/strings/0x409/product", g);      write_str(path, "gta4lwifi 6.12 k612 shell");
+	snprintf(path, sizeof(path), "%s/strings/0x409/serialnumber", g); write_str(path, "k612");
+	snprintf(path, sizeof(path), "%s/functions/acm.usb0", g); mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/configs/c.1", g);    mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/configs/c.1/strings/0x409", g); mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/configs/c.1/strings/0x409/configuration", g); write_str(path, "ACM");
+	snprintf(path, sizeof(path), "%s/configs/c.1/acm.usb0", g);
+	if (symlink("../../functions/acm.usb0", path) && errno != EEXIST)
+		say("<4>k612: usb: link acm: %s", strerror(errno));
+	snprintf(path, sizeof(path), "%s/UDC", g);
+	if (write_str(path, udc))
+		return -1;
+	snprintf(udc_state, len, "/sys/class/udc/%.60s/state", udc);
+	say("<5>k612: usb: ACM gadget bound to %s (Windows: new COM port)", udc);
+	return 0;
+}
+
+static pid_t spawn_shell(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		int fd;
+		struct termios t;
+
+		setsid();
+		fd = open("/dev/ttyGS0", O_RDWR);
+		if (fd < 0)
+			_exit(1);
+		ioctl(fd, TIOCSCTTY, 0);
+		if (!tcgetattr(fd, &t)) {
+			cfmakeraw(&t);
+			t.c_lflag |= ISIG | ICANON | ECHO | ECHOE;
+			t.c_iflag |= ICRNL;
+			t.c_oflag |= OPOST | ONLCR;
+			tcsetattr(fd, TCSANOW, &t);
+		}
+		dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);
+		if (fd > 2)
+			close(fd);
+		setenv("PATH", "/bin:/sbin", 1);
+		setenv("HOME", "/", 1);
+		setenv("PS1", "k612# ", 1);
+		printf("\r\n=== gta4lwifi 6.12 k612 shell === ('/init recovery' = reboot to TWRP)\r\n");
+		execl(BUSYBOX, "sh", "-i", (char *)NULL);
+		_exit(127);
+	}
+	return pid;
+}
+
+static void usb_shell_or_reboot(void)
+{
+	char state_path[128], st[64];
+	int i, configured = 0;
+
+	if (access(BUSYBOX, X_OK)) {
+		say("<4>k612: usb: no busybox in ramdisk");
+		return;
+	}
+	mkdir("/bin", 0755);
+	if (fork() == 0) {
+		execl(BUSYBOX, "busybox", "--install", "-s", "/bin", (char *)NULL);
+		_exit(1);
+	}
+	wait(NULL);
+	if (usb_gadget_start(state_path, sizeof(state_path)))
+		return;
+
+	say("<5>k612: usb: waiting %ds for a PC to open the port...", USB_WAIT_SECONDS);
+	for (i = 0; i < USB_WAIT_SECONDS; i++) {
+		if (!read_attr(state_path, st, sizeof(st)) && !strcmp(st, "configured")) {
+			configured = 1;
+			break;
+		}
+		sleep(1);
+	}
+	if (!configured) {
+		say("<4>k612: usb: never configured by a host (state '%s')", st);
+		return;
+	}
+	say("<5>k612: usb: host connected, shell on ttyGS0; staying up");
+	for (;;) {
+		pid_t pid = spawn_shell(), w;
+
+		do {
+			w = wait(NULL);
+		} while (w != pid && w != -1);
+		sleep(1);
+	}
+}
+
+int main(int argc, char **argv)
 {
 	char buf[256];
 	int i;
+
+	/* run from the shell: "/init recovery" */
+	if (getpid() != 1) {
+		if (argc > 1 && !strcmp(argv[1], "recovery"))
+			reboot_recovery();
+		fprintf(stderr, "usage: /init recovery\n");
+		return 1;
+	}
 
 	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	mount("proc", "/proc", "proc", 0, NULL);
@@ -230,14 +402,12 @@ int main(void)
 
 	save_log();
 
+	usb_shell_or_reboot();
+
 	say("<5>k612: ===== report done, rebooting to recovery in %ds =====", SHOW_SECONDS);
 	say("<5>k612: (photo of this screen helps; if it does not reach TWRP, hold Vol Up + Power)");
 	sleep(SHOW_SECONDS);
-	sync();
-	syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
-		LINUX_REBOOT_CMD_RESTART2, "recovery");
-	/* fallback */
-	reboot(RB_AUTOBOOT);
+	reboot_recovery();
 	for (;;)
 		pause();
 	return 0;

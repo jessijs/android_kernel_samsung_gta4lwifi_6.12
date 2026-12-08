@@ -101,6 +101,20 @@ jobs:
           path: .ccache
           key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**') }}-${{ github.run_id }}
 
+      - name: Build static busybox (k612 USB shell)
+        env:
+          BB_VER: "1.36.1"
+        run: |
+          curl -fsSL "https://busybox.net/downloads/busybox-${BB_VER}.tar.bz2" -o bb.tar.bz2
+          tar xjf bb.tar.bz2
+          cd "busybox-${BB_VER}"
+          make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" busybox
+          aarch64-linux-gnu-strip busybox
+          mkdir -p ../dist && cp busybox ../dist/busybox
+          file ../dist/busybox
+
       - name: Build probe init + pack images
         run: |
           mkdir -p dist
@@ -119,7 +133,7 @@ jobs:
           fdtget /tmp/merged.dtb /reserved-memory/cont_splash_region@5c000000 label
           ! fdtget dist/gta4lwifi-overlay.dtbo /fragment@0 target-path 2>/dev/null
           python3 overlay/scripts/pack.py boot --kernel dist/Image.gz --dtb dist/gta4lwifi.dtb \
-            --init dist/init --cmdline "$(cat overlay/configs/cmdline-phase1.txt)" -o dist/boot.img
+            --init dist/init --extra bin/busybox=dist/busybox --cmdline "$(cat overlay/configs/cmdline-phase1.txt)" -o dist/boot.img
           python3 overlay/scripts/pack.py dtbo --overlay dist/gta4lwifi-overlay.dtbo -o dist/dtbo.img
           cd dist
           tar -H ustar -cf gta4lwifi-6.12-phase1-odin.tar boot.img dtbo.img
