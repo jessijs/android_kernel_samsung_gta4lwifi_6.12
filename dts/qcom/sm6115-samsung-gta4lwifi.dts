@@ -244,6 +244,11 @@
 	status = "okay";
 };
 
+/* USB 2.0 only: keep the USB3/DP QMP phy off */
+&usb_qmpphy {
+	status = "disabled";
+};
+
 /* T500 has no UFS */
 &ufs_mem_hc {
 	status = "disabled";
