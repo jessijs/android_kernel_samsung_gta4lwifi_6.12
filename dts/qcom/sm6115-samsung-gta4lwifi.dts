@@ -169,7 +169,8 @@
  * (0x578000) at gpiochip registration. This board has no UFS: keep it out.
  */
 &tlmm {
-	gpio-reserved-ranges = <113 1>;
+	/* 14-17: QUP SPI owned by TZ (boot 5 reset reading gpio 14 ctl) */
+	gpio-reserved-ranges = <14 4>, <113 1>;
 };
 
 /* T500 has no UFS */
