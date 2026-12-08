@@ -1,0 +1,36 @@
+# Bring-up history
+
+Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
+flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
+`/sys/fs/pstore` and `cache:/k612/boot.log`) and the fix.
+
+Useful fact: the Samsung ABL/XBL log of every boot attempt is kept in
+`/proc/last_kmsg` (blocks `** XBL(n) **`). Read it from TWRP after any
+failed boot: it shows why the bootloader refused to start the kernel, and the
+TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
+
+## Phase 1: minimal boot
+
+| Build | Result | Evidence | Fix in next build |
+|------:|--------|----------|-------------------|
+| 1 | Stuck on Samsung logo with the debug strip | ABL: `ApplyOverlay: ufdt apply overlay failed`, `Error: Dtb overlay failed`, `Launching Download Mode`. Kernel never ran. | dtbo fragment `target-path = "/"` replaced by `target = <&soc>`: the ABL's old libufdt only handles label targets (all stock overlays use them). |
+| 2 | Same screen | Overlay applied (`Apply Overlay total time`), then `ERROR: Could not get splash memory region node` and `ERROR: don't find TP node name-/soc/spi@4a80000/novatek@0, Device Tree update failed`. | Base DTB: stock-named `/reserved-memory/cont_splash_region@5c000000` and a disabled `/soc/spi@4a80000` with `himax_ts@0`, `novatek@0`, `focaltech@0` (ABL deletes `status` of the panel's touch node). |
+| 3 | Logo, reboot loop | ABL reaches `Exit EBS`. pstore: 6.12 log up to 0.12 s, then warm reset; next XBL: `TZBSP_ERR_FATAL_NOC_ERROR`. | Debug build: `initcall_debug`, dd.c probe debug, uncached ramoops. |
+| 4 | Loop | Last line: `probing driver sm6115-tlmm with device 500000.pinctrl`. | Reserve TLMM gpio 113 (upstream-only `ufs_reset`), print every gpio read in `msm_gpio_get_direction`, stock `pil_adsp` size (fixes reserved-memory overlap). |
+| 5 | Loop | Gpios 0-13 read fine, reset on reading gpio 14 ctl (`0x50e000`). | `gpio-reserved-ranges = <14 4>, <113 1>` (14-17: QUP SPI owned by TZ). |
+| 6 | Logo cleared, black screen with backlight, clean reboot to TWRP | **Phase 1 boot works**: `/init` ran, eMMC (HS200, 58.2 GiB, 115 partitions), `cache:/k612/boot.log` written, normal `PS_HOLD` reboot, no TZ error. Issues: watchdog `failed to get input clock`, cpufreq-hw `Failed to add OPPs`, splash dies when dispcc probes. | `clock-frequency` for `xo_board` (19.2 MHz) and `sleep_clk` (32764 Hz); `dispcc` disabled in phase 1. |
+| 7 | Kernel log on screen, report, reboot to TWRP by itself | **Phase 1 done.** Watchdog bound, cpufreq-hw bound (cluster0 614.4 MHz, cluster1 2016 MHz), deferred list empty, no Oops/WARN, full 6.12 log in pstore, `reboot recovery` at 47.6 s. Only leftover: interconnect `sync_state() pending due to 1b8e300.pmu` (no bwmon driver, harmless). | Phase 2. |
+
+### Device facts learned
+
+* Download Mode with the logo and the coloured debug strip = the ABL refused
+  something; see the end of the XBL block in `last_kmsg`.
+* ABL "Device Tree update" requirements (from strings in the `abl`
+  partition): `/chosen`, `/memory`, `/reserved-memory/cont_splash_region`
+  (`reg` with 2+2 cells, ABL rewrites it), `/soc/spi@4a80000/<touch>@0` for
+  the panel's touch IC (`hx83102e` -> himax_ts, `nt36523` -> novatek,
+  `ft8201ab` -> focaltech). Optional: `/firmware/android/fstab`,
+  `/reserved-memory/demura_region_*`, `/mem-offline`.
+* TZ-protected TLMM pins: 14-17. The downstream 4.19 driver has 113 gpios
+  and never reads their registers at probe; upstream reads all of them.
+* `boot_backup.img` taken on 08/12 is the 5.10.237 port kernel, not stock.

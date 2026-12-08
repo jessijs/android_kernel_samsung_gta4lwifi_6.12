@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Minimal dtbo for gta4lwifi. The stock dtbo (P85946) only applies on top of
- * the stock 4.19 base DTB, so the 6.12 kernel ships this empty overlay with
+ * the stock 4.19 base DTB, so the 6.12 kernel ships this tiny overlay with
  * the same board-id (stock: 0x1000b) so the bootloader finds a match.
+ *
+ * The SM-T500 ABL uses an old libufdt: it only understands
+ * "target = <&label>" (resolved through __fixups__ / the base __symbols__).
+ * A "target-path" fragment makes it fail with "ufdt apply overlay failed"
+ * and the bootloader drops to Download Mode. Keep the stock style.
  */
 /dts-v1/;
 /plugin/;
@@ -11,7 +16,7 @@
 	qcom,board-id = <0x1000b 0x0>;
 
 	fragment@0 {
-		target-path = "/";
+		target = <&soc>;
 		__overlay__ {
 			samsung,k612-phase = "1";
 		};
