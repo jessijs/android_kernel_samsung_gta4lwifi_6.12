@@ -133,6 +133,11 @@
 	};
 };
 
+/* stock: pil_adsp_region is 0x1e00000 (upstream 0x2800000 overlaps ipa/gpu) */
+&pil_adsp_mem {
+	reg = <0x0 0x53800000 0x0 0x1e00000>;
+};
+
 &pil_ipa_fw_mem {
 	reg = <0x0 0x55600000 0x0 0x10000>;
 };
@@ -155,6 +160,16 @@
 	no-sd;
 	no-sdio;
 	status = "okay";
+};
+
+/*
+ * Phase 1 boot 4 died with TZBSP_ERR_FATAL_NOC_ERROR while probing the TLMM
+ * (last log line: probing sm6115-tlmm). The downstream 4.19 driver exposes
+ * only 113 GPIOs; upstream adds ufs_reset as GPIO 113 and reads its pad
+ * (0x578000) at gpiochip registration. This board has no UFS: keep it out.
+ */
+&tlmm {
+	gpio-reserved-ranges = <113 1>;
 };
 
 /* T500 has no UFS */
