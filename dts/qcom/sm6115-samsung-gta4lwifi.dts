@@ -195,6 +195,55 @@
 	gpio-reserved-ranges = <14 4>, <113 1>;
 };
 
+/*
+ * Phase 2: PM6125 LDOs for the USB 2.0 PHY, via RPM. Ranges follow the
+ * levels the downstream qusb2 PHY uses (vdd 0.925-0.97 V, 1.8 V, 3.x V).
+ * Only the rails with a consumer are described, so nothing else is touched
+ * by regulator_late_cleanup. L4/L12 are shared rails: keep them on.
+ */
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm6125-regulators";
+
+		pm6125_l4: l4 {
+			regulator-min-microvolt = <925000>;
+			regulator-max-microvolt = <970000>;
+			regulator-always-on;
+		};
+
+		pm6125_l12: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+
+		pm6125_l15: l15 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3104000>;
+		};
+	};
+};
+
+/* USB 2.0 Type-C port, peripheral only for now (no extcon/charger yet) */
+&usb {
+	status = "okay";
+};
+
+&usb_dwc3 {
+	/delete-property/ usb-role-switch;
+	maximum-speed = "high-speed";
+	dr_mode = "peripheral";
+	phys = <&usb_hsphy>;
+	phy-names = "usb2-phy";
+};
+
+&usb_hsphy {
+	vdd-supply = <&pm6125_l4>;
+	vdda-pll-supply = <&pm6125_l12>;
+	vdda-phy-dpdm-supply = <&pm6125_l15>;
+	status = "okay";
+};
+
 /* T500 has no UFS */
 &ufs_mem_hc {
 	status = "disabled";
