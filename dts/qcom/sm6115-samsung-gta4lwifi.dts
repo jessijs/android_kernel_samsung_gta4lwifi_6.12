@@ -226,6 +226,12 @@
 
 /* USB 2.0 Type-C port, peripheral only for now (no extcon/charger yet) */
 &usb {
+	/*
+	 * No USB3 PHY in use: clock the PIPE interface from UTMI, otherwise
+	 * the core's endpoint commands time out ("failed to enable ep0out",
+	 * build run 16) and the D+ pull-up never turns on.
+	 */
+	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
 

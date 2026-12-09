@@ -225,6 +225,8 @@ static void usb_status(const char *udc_state)
 	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.usb/mode", 2);
 	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.usb/link_state", 2);
 	list_dir("usb udc", "/sys/class/udc");
+	dump_file("usb regdump", "/sys/kernel/debug/usb/4e00000.usb/regdump", 400);
+	dump_file("usb trace", "/sys/kernel/tracing/trace", 200);
 	dump_file("usb role", "/sys/class/usb_role/4e00000.usb-role-switch/role", 1);
 }
 
@@ -303,6 +305,9 @@ static int usb_gadget_start(char *udc_state, size_t len)
 	/* configfs resolves the target from the cwd, not the link dir: absolute */
 	if (symlink(udc_state, path) && errno != EEXIST)
 		say("<4>k612: usb: link acm: %s", strerror(errno));
+	/* dwc3 tracepoints: show the endpoint command status if binding fails */
+	mount("tracefs", "/sys/kernel/tracing", "tracefs", 0, NULL);
+	write_str("/sys/kernel/tracing/events/dwc3/enable", "1");
 	snprintf(path, sizeof(path), "%s/UDC", g);
 	if (write_str(path, udc))
 		return -1;
