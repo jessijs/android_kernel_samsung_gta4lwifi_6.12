@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, ✅ Android init + `/data` + APEX, 🟡 adb) · ⬜ Phases 3–9
+**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · ⬜ Phases 3–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -11,7 +11,7 @@ Useful fact: the Samsung ABL/XBL log of every boot attempt is kept in
 failed boot: it shows why the bootloader refused to start the kernel, and the
 TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 
-## ✅ Phase 1: minimal boot
+## 🟩 Phase 1: minimal boot
 
 | Build | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
@@ -37,9 +37,10 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
   and never reads their registers at probe; upstream reads all of them.
 * `boot_backup.img` taken on 08/12 is the 5.10.237 port kernel, not stock.
 
-## 🟡 Phase 2: regulators, USB, Android ramdisk
+## 🟩 Phase 2: regulators, USB, Android ramdisk, adb (DONE)
 
-✅ Step 1: USB peripheral with a serial shell (CDC ACM gadget + busybox).
+🟩 Step 1: USB peripheral with a serial shell (CDC ACM gadget + busybox).
+🟩 Step 2: Android first/second stage, `/data` (FsCrypt), APEX, Zygote and **`adb`** (`4e00000.dwc3`).
 
 | Build (run) | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
@@ -51,5 +52,7 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 13 (25) | ✅ **First stage + `super` + SELinux + second stage reached**; kernel Oops at 26.27 s (`T265`) | `/sys/devices/platform/soc/4744000.sdhci` confirmed; `metadata`, `system` (`dm-0`), `vendor` (`dm-1`), `product` (`dm-2`), `odm` (`dm-3`) mounted; `SwitchRoot` to `/system`; SELinux loaded; `servicemanager`, `hwservicemanager`, `vndservicemanager`, `boringssl_self_test`, `init.*.rc`, `/cache` mounted; Oops `Unable to handle kernel paging request at virtual address ffffffc082bc0013` froze on line 1; `pstore` lost to PS_HOLD DRAM bit-flips (`ecc=0`) and `FreeRamdisk()` detached child `/proc`. | Isolate helper child in a `tmpfs` chroot in `probe-init/init.c` and enable `ecc-size = <16>` in `ramoops@71300000` to capture the full Oops Call trace. |
 | 14 (26) | ✅ **Oops root cause captured** via `pstore` (`ecc-size = 16`) + `tmpfs` chroot on COM7 | `console-ramoops-0` (3,160 ECC-corrected bytes) showed ARM64 Alignment Fault (`ISS=0x61`) at `0x71380013` (`ramoops` pmsg region) in `write_pmsg` → `ramoops_pstore_write_user` → `__arch_copy_from_user`: `mem-type = <1>` (Device memory) forbids unaligned writes when Android writes `/dev/pmsg0`. | Change `mem-type = <1>` to `mem-type = <0>` (write-combine / Normal NC) while keeping `ecc-size = <16>`. |
 | 15 (27) | ✅ **Android booted past 26 s: `/data` (`f2fs`), APEXes and HALs up**; clean reboot to TWRP after ~1 min | No kernel Oops. `/data/tombstones` recorded crashes only in `display.composer-service` (Phase 3) and `camera.provider@2.4` (Phase 8), with `/apex/com.android.runtime` and `vndk.v30` loaded. `adbd` did not bind because `/vendor/etc/init/hw/init.target.rc` sets `sys.usb.controller=4e00000.dwc3` (while 6.12 exposed `4e00000.usb`) and `probe-init` held the UDC with the ACM gadget. | Rename `usb@4e00000` → `dwc3@4e00000` in `sm6115.dtsi`, ensure `CONFIG_USB_CONFIGFS_F_FS=y` in fragment, and add `k612.adb` cmdline flag in `probe-init` to leave UDC free for `adbd` (Plan B: `androidboot.usbcontroller=4e00000.usb`). |
+| 16 (28) | `dwc3 4e00000.dwc3` probed cleanly; `adb` did not enumerate yet | `boot.log` confirmed `4e00000.dwc3` and empty deferred list. | Add `save_pstore_to_cache()` in `probe-init` to persist `/sys/fs/pstore/*` (ECC=16) to `cache:/k612/` on the next 6.12 boot. |
+| 17 (29) | ✅ **Phase 2 done: `adb` working on Android 6.12** (`R9XNA0F4FTL device`, `Linux localhost 6.12.97-gta4lwifi+`, 6.4 MB `logcat`) | `pstore_console-ramoops-0.log` revealed: (1) `loglevel=8 ignore_loglevel` stalled boot ~50 s printing `LibBpfLoader` on `fbcon` (switched to `loglevel=4`); (2) `udc 4e00000.dwc3: failed to start g1: -19` (`-ENODEV`) because `persist.sys.usb.config=mtp,adb` linked `ffs.mtp` without Java `MtpService` (no display yet). Switching `persist.sys.usb.config` to `adb` brought `adbd` online in ~31 s with `/data` (FsCrypt), `/vendor/firmware_mnt`, `/vendor/dsp`, `/vendor/bt_firmware`, APEXes and `Zygote` running. | Phase 3 (Display / backlight / Adreno 610). |
 
-Next steps: 🟡 test `adb` on 6.12 (run28) to finish Phase 2.
+Next steps: ⬜ Phase 3 — Display (MSM DRM + DSI panel `nt36523_lce_panda_video`), backlight, Adreno 610.
