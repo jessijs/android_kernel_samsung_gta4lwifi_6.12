@@ -4,6 +4,8 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
+**Status:** ✅ Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟡 Phase 2 in progress (✅ regulators + USB serial shell, ⬜ Android init, ⬜ adb) · ⬜ Phases 3–9
+
 This repository is **not** a full kernel tree. It is an *overlay*:
 
 ```
