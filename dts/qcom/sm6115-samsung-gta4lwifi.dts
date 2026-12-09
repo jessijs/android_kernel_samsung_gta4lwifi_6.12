@@ -170,13 +170,8 @@
 };
 
 /*
- * Build 6 reached /init, but the splash went black when dispcc probed: its
- * probe reprograms disp_cc_pll0, which feeds the MDP that is still scanning
- * out the splash. Leave the display clocks to the bootloader in phase 1.
+ * Phase 3A: dispcc is now enabled together with MSM DRM (DPU + DSI0 + NT36523).
  */
-&dispcc {
-	status = "disabled";
-};
 
 /* eMMC (stock: sdhci@4744000, 8-bit, non-removable) */
 &sdhc_1 {
@@ -195,6 +190,20 @@
 &tlmm {
 	/* 14-17: QUP SPI owned by TZ (boot 5 reset reading gpio 14 ctl) */
 	gpio-reserved-ranges = <14 4>, <113 1>;
+
+	mdss_dsi_reset_active: mdss-dsi-reset-active-state {
+		pins = "gpio81";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdss_dsi_vcc_active: mdss-dsi-vcc-active-state {
+		pins = "gpio71";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 /*
@@ -213,6 +222,11 @@
 			regulator-always-on;
 		};
 
+		pm6125_l9: l9 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2000000>;
+		};
+
 		pm6125_l12: l12 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
@@ -222,6 +236,12 @@
 		pm6125_l15: l15 {
 			regulator-min-microvolt = <3000000>;
 			regulator-max-microvolt = <3104000>;
+		};
+
+		pm6125_l18: l18 {
+			/* 1.232 V for DSI0 PHY/ctrl VDDA */
+			regulator-min-microvolt = <1232000>;
+			regulator-max-microvolt = <1232000>;
 		};
 	};
 };
@@ -277,13 +297,48 @@
 };
 
 /*
- * Phase 1 keeps the splash framebuffer alive: the MSM DRM driver must not
- * take over the display yet (it would need the panel driver + regulators).
+ * Phase 3A: Native MSM DRM (DPU + DSI0 + 14nm PHY + NT36523 LCE Panda panel).
+ * PMI632 LCDB (+6V/-6V) is left enabled by ABL (no upstream driver yet).
  */
 &mdss {
-	status = "disabled";
+	status = "okay";
 };
 
+&mdss_dsi0 {
+	vdda-supply = <&pm6125_l18>;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "samsung,gta4lwifi-nt36523-lce-panda";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 81 GPIO_ACTIVE_LOW>;
+		vcc-gpios = <&tlmm 71 GPIO_ACTIVE_HIGH>;
+		vddio-supply = <&pm6125_l9>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&mdss_dsi_reset_active &mdss_dsi_vcc_active>;
+
+		rotation = <180>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+};
+
+/* Adreno 610 will be enabled in Phase 3B after display + backlight are verified */
 &gpu {
 	status = "disabled";
 };
