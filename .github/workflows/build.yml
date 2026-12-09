@@ -136,7 +136,7 @@ jobs:
             --init dist/init --extra bin/busybox=dist/busybox --cmdline "$(cat overlay/configs/cmdline-phase1.txt)" -o dist/boot.img
           python3 overlay/scripts/pack.py dtbo --overlay dist/gta4lwifi-overlay.dtbo -o dist/dtbo.img
           cd dist
-          tar -H ustar -cf gta4lwifi-6.12-phase1-odin.tar boot.img dtbo.img
+          tar -H ustar -cf gta4lwifi-6.12-odin.tar boot.img dtbo.img
           cp ../ack/out/.config kernel.config
           cp ../build.log .
           echo "ACK: $ACK_SHA" > INFO.txt
@@ -148,11 +148,11 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: gta4lwifi-6.12-phase1-${{ github.run_number }}
+          name: gta4lwifi-6.12-phase2-run${{ github.run_number }}
           path: |
             dist/boot.img
             dist/dtbo.img
-            dist/gta4lwifi-6.12-phase1-odin.tar
+            dist/gta4lwifi-6.12-odin.tar
             dist/Image.gz
             dist/gta4lwifi.dtb
             dist/kernel.config
