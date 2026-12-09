@@ -413,7 +413,8 @@ static void usb_shell_or_reboot(void)
  */
 static void android_chainload(void)
 {
-	char state_path[128], st[64];
+	char state_path[128], st[64], ready = 0;
+	int pfd[2], i;
 	pid_t pid;
 
 	say("<5>k612: android: %s found, chain-loading it with a USB shell kept alive", ANDROID_INIT);
@@ -426,16 +427,31 @@ static void android_chainload(void)
 	state_path[0] = 0;
 	usb_gadget_start(state_path, sizeof(state_path));
 
+	/* give the host a few seconds to enumerate the COM port before exec */
+	for (i = 0; i < 10 && state_path[0]; i++) {
+		if (!read_attr(state_path, st, sizeof(st)) && !strcmp(st, "configured"))
+			break;
+		sleep(1);
+	}
+
+	if (pipe(pfd)) {
+		pfd[0] = pfd[1] = -1;
+	}
 	pid = fork();
 	if (pid == 0) {
-		int i;
-
+		if (pfd[0] >= 0)
+			close(pfd[0]);
 		/*
-		 * Own mount namespace: Android's first stage moves /dev, /proc,
-		 * /sys into the new root and frees the ramdisk; keep our view.
+		 * Own mount namespace: Android's first stage mounts /dev, /proc,
+		 * /sys and frees the ramdisk; keep our view isolated before PID 1
+		 * unmounts /sys and /proc.
 		 */
 		if (unshare(CLONE_NEWNS) == 0)
 			mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+		if (pfd[1] >= 0) {
+			if (write(pfd[1], "1", 1) < 0) { /* best effort */ }
+			close(pfd[1]);
+		}
 
 		/* helper: shell on the port once a PC opens it, plus periodic logs */
 		if (fork() == 0) {
@@ -451,15 +467,36 @@ static void android_chainload(void)
 				sleep(2);
 			}
 		}
+		sleep(5);
+		save_log_as("android", 0);
 		for (i = 0; i < 40; i++) {
 			sleep(15);
 			save_log_as("android", 0);
 		}
 		_exit(0);
 	}
-	say("<5>k612: android: exec %s", ANDROID_INIT);
+	if (pfd[1] >= 0)
+		close(pfd[1]);
+	if (pfd[0] >= 0) {
+		if (read(pfd[0], &ready, 1) < 0) { /* best effort */ }
+		close(pfd[0]);
+	}
+
+	say("<5>k612: android: unmounting /sys and /proc, then exec %s", ANDROID_INIT);
 	if (kmsg >= 0)
 		close(kmsg);
+
+	/*
+	 * Android's FirstStageMain calls mount("sysfs", "/sys", ...) and
+	 * mount("proc", "/proc", ...) and aborts with EBUSY if already mounted.
+	 */
+	umount2("/sys/kernel/tracing", MNT_DETACH);
+	umount2("/sys/kernel/config", MNT_DETACH);
+	umount2("/sys/kernel/debug", MNT_DETACH);
+	umount2("/sys/fs/pstore", MNT_DETACH);
+	umount2("/sys", MNT_DETACH);
+	umount2("/proc", MNT_DETACH);
+
 	execl(ANDROID_INIT, "init", (char *)NULL);
 	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	say("<3>k612: android: exec %s failed: %s", ANDROID_INIT, strerror(errno));

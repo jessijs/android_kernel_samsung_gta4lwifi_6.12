@@ -130,9 +130,10 @@ jobs:
           fdtoverlay -i dist/gta4lwifi.dtb -o /tmp/merged.dtb dist/gta4lwifi-overlay.dtbo
           # the T500 ABL (old libufdt) needs target=<&label>, not target-path
           fdtget dist/gta4lwifi-overlay.dtbo /__fixups__ soc
-          fdtget /tmp/merged.dtb /soc@0 samsung,k612-phase
+          fdtget /tmp/merged.dtb /soc samsung,k612-phase
           # nodes the Samsung ABL "Device Tree update" requires (else Download Mode)
-          fdtget -l /tmp/merged.dtb /soc@0/spi@4a80000 | grep -qx novatek@0
+          fdtget -l /tmp/merged.dtb /soc/spi@4a80000 | grep -qx novatek@0
+          fdtget /tmp/merged.dtb /soc/sdhci@4744000 status | grep -qx okay
           fdtget /tmp/merged.dtb /reserved-memory/cont_splash_region@5c000000 label
           ! fdtget dist/gta4lwifi-overlay.dtbo /fragment@0 target-path 2>/dev/null
           python3 overlay/scripts/pack.py boot --kernel dist/Image.gz --dtb dist/gta4lwifi.dtb \

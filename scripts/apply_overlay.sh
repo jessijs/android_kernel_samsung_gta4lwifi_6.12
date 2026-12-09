@@ -15,6 +15,12 @@ fi
 
 # 2) device tree
 DTS="$ACK/arch/arm64/boot/dts/qcom"
+# Rename soc@0 -> soc and mmc@4744000 -> sdhci@4744000 so sysfs exposes
+# /sys/devices/platform/soc/4744000.sdhci matching the ABL cmdline and ROM fstab
+sed -i 's/\bsoc: soc@0 {/soc: soc {/; s/\bsdhc_1: mmc@4744000 {/sdhc_1: sdhci@4744000 {/' "$DTS/sm6115.dtsi"
+grep -q 'soc: soc {' "$DTS/sm6115.dtsi"
+grep -q 'sdhc_1: sdhci@4744000 {' "$DTS/sm6115.dtsi"
+
 cp "$OVL"/dts/qcom/sm6115-samsung-gta4lwifi.dts "$DTS/"
 grep -q "sm6115-samsung-gta4lwifi.dtb" "$DTS/Makefile" || \
   echo 'dtb-$(CONFIG_ARCH_QCOM) += sm6115-samsung-gta4lwifi.dtb' >> "$DTS/Makefile"
