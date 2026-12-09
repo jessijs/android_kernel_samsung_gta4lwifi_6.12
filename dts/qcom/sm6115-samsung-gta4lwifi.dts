@@ -235,8 +235,6 @@
 	dr_mode = "peripheral";
 	phys = <&usb_hsphy>;
 	phy-names = "usb2-phy";
-	/* graph points at the disabled QMP phy; no connector/role switch yet */
-	/delete-node/ ports;
 };
 
 &usb_hsphy {
