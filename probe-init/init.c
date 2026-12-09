@@ -299,7 +299,9 @@ static int usb_gadget_start(char *udc_state, size_t len)
 	snprintf(path, sizeof(path), "%s/configs/c.1/strings/0x409", g); mkdir(path, 0755);
 	snprintf(path, sizeof(path), "%s/configs/c.1/strings/0x409/configuration", g); write_str(path, "ACM");
 	snprintf(path, sizeof(path), "%s/configs/c.1/acm.usb0", g);
-	if (symlink("../../functions/acm.usb0", path) && errno != EEXIST)
+	snprintf(udc_state, len, "%s/functions/acm.usb0", g);
+	/* configfs resolves the target from the cwd, not the link dir: absolute */
+	if (symlink(udc_state, path) && errno != EEXIST)
 		say("<4>k612: usb: link acm: %s", strerror(errno));
 	snprintf(path, sizeof(path), "%s/UDC", g);
 	if (write_str(path, udc))
