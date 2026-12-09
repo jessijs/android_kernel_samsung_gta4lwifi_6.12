@@ -166,6 +166,30 @@ static void report_blocks(void)
 	say("<6>k612: block: %d block devices total", count);
 }
 
+static int copy_file(const char *src, const char *dst, mode_t mode);
+
+static void save_pstore_to_cache(void)
+{
+	DIR *d = opendir("/sys/fs/pstore");
+	struct dirent *e;
+
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		char src[300], dst[300], prev[300];
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(src, sizeof(src), "/sys/fs/pstore/%.200s", e->d_name);
+		snprintf(dst, sizeof(dst), "/cache/k612/pstore_%.180s.log", e->d_name);
+		snprintf(prev, sizeof(prev), "/cache/k612/pstore_%.180s.prev.log", e->d_name);
+		rename(dst, prev);
+		if (!copy_file(src, dst, 0644))
+			say("<6>k612: save: copied %s to cache:%s", src, dst + 6);
+	}
+	closedir(d);
+}
+
 static void save_log_as(const char *name, int keep_prev)
 {
 	char dev[64];
@@ -207,6 +231,8 @@ static void save_log_as(const char *name, int keep_prev)
 		}
 		free(buf);
 	}
+	if (keep_prev)
+		save_pstore_to_cache();
 	sync();
 	umount("/cache");
 }
