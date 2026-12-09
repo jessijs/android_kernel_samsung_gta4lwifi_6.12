@@ -40,19 +40,6 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-
-		stdout-path = "framebuffer0";
-
-		/* stock: cont_splash_region@5c000000, panel 1200x2000 */
-		framebuffer0: framebuffer@5c000000 {
-			compatible = "simple-framebuffer";
-			reg = <0 0x5c000000 0 (2000 * 1200 * 4)>;
-			width = <1200>;
-			height = <2000>;
-			stride = <(1200 * 4)>;
-			format = "a8r8g8b8";
-			clocks = <&gcc GCC_DISP_HF_AXI_CLK>;
-		};
 	};
 
 	reserved-memory {
@@ -338,7 +325,9 @@
 	status = "okay";
 };
 
-/* Adreno 610 will be enabled in Phase 3B after display + backlight are verified */
+/*
+ * Phase 3B: Adreno 610 GPU (uses a630_sqe.fw and a610_zap.mdt via adreno_request_fw).
+ */
 &gpu {
-	status = "disabled";
+	status = "okay";
 };
