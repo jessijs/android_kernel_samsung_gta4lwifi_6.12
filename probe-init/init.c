@@ -165,7 +165,7 @@ static void report_blocks(void)
 	say("<6>k612: block: %d block devices total", count);
 }
 
-static void save_log(void)
+static void save_log_as(const char *name, int keep_prev)
 {
 	char dev[64];
 	int len, fd;
@@ -189,15 +189,20 @@ static void save_log(void)
 	if (buf) {
 		int n = klogctl(3 /* SYSLOG_ACTION_READ_ALL */, buf, len);
 
+		char path[96], prev[96];
+
+		snprintf(path, sizeof(path), "/cache/k612/%s.log", name);
+		snprintf(prev, sizeof(prev), "/cache/k612/%s.prev.log", name);
 		/* keep the previous log, then write the new one */
-		rename("/cache/k612/boot.log", "/cache/k612/boot.prev.log");
-		fd = open("/cache/k612/boot.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (keep_prev)
+			rename(path, prev);
+		fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (fd >= 0 && n > 0) {
 			if (write(fd, buf, n) != n)
 				say("<4>k612: save: short write");
 			fsync(fd);
 			close(fd);
-			say("<6>k612: save: wrote %d bytes to cache:/k612/boot.log", n);
+			say("<6>k612: save: wrote %d bytes to cache:%s", n, path + 6);
 		}
 		free(buf);
 	}
@@ -205,6 +210,23 @@ static void save_log(void)
 	umount("/cache");
 }
 
+
+static void save_log(void)
+{
+	save_log_as("boot", 1);
+}
+
+static void usb_status(const char *udc_state)
+{
+	char st[64];
+
+	if (udc_state && udc_state[0] && !read_attr(udc_state, st, sizeof(st)))
+		say("<5>k612: usb: udc state '%s'", st);
+	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.usb/mode", 2);
+	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.usb/link_state", 2);
+	list_dir("usb udc", "/sys/class/udc");
+	dump_file("usb role", "/sys/class/usb_role/4e00000.usb-role-switch/role", 1);
+}
 
 static int write_str(const char *path, const char *val)
 {
@@ -335,8 +357,14 @@ static void usb_shell_or_reboot(void)
 		_exit(1);
 	}
 	wait(NULL);
-	if (usb_gadget_start(state_path, sizeof(state_path)))
+	state_path[0] = 0;
+	if (usb_gadget_start(state_path, sizeof(state_path))) {
+		usb_status(NULL);
+		save_log_as("usb", 0);
 		return;
+	}
+	usb_status(state_path);
+	save_log_as("usb", 0);
 
 	say("<5>k612: usb: waiting %ds for a PC to open the port...", USB_WAIT_SECONDS);
 	for (i = 0; i < USB_WAIT_SECONDS; i++) {
@@ -344,13 +372,20 @@ static void usb_shell_or_reboot(void)
 			configured = 1;
 			break;
 		}
+		if (i % 15 == 14) {
+			usb_status(state_path);
+			save_log_as("usb", 0);
+		}
 		sleep(1);
 	}
 	if (!configured) {
 		say("<4>k612: usb: never configured by a host (state '%s')", st);
+		save_log_as("usb", 0);
 		return;
 	}
 	say("<5>k612: usb: host connected, shell on ttyGS0; staying up");
+	usb_status(state_path);
+	save_log_as("usb", 0);
 	for (;;) {
 		pid_t pid = spawn_shell(), w;
 
