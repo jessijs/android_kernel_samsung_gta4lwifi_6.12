@@ -110,6 +110,9 @@ jobs:
           cd "busybox-${BB_VER}"
           make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          # applets keep working after Android frees the ramdisk (/bin links gone)
+          sed -i 's/^# CONFIG_FEATURE_SH_STANDALONE is not set/CONFIG_FEATURE_SH_STANDALONE=y/; s/^# CONFIG_FEATURE_PREFER_APPLETS is not set/CONFIG_FEATURE_PREFER_APPLETS=y/' .config
+          yes "" | make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig >/dev/null
           make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" busybox
           aarch64-linux-gnu-strip busybox
           mkdir -p ../dist && cp busybox ../dist/busybox
@@ -127,9 +130,11 @@ jobs:
           fdtoverlay -i dist/gta4lwifi.dtb -o /tmp/merged.dtb dist/gta4lwifi-overlay.dtbo
           # the T500 ABL (old libufdt) needs target=<&label>, not target-path
           fdtget dist/gta4lwifi-overlay.dtbo /__fixups__ soc
-          fdtget /tmp/merged.dtb /soc@0 samsung,k612-phase
+          fdtget /tmp/merged.dtb /soc samsung,k612-phase
           # nodes the Samsung ABL "Device Tree update" requires (else Download Mode)
-          fdtget -l /tmp/merged.dtb /soc@0/spi@4a80000 | grep -qx novatek@0
+          fdtget -l /tmp/merged.dtb /soc/spi@4a80000 | grep -qx novatek@0
+          fdtget /tmp/merged.dtb /soc/sdhci@4744000 status | grep -qx okay
+          fdtget /tmp/merged.dtb /soc/usb@4ef8800/dwc3@4e00000 compatible | grep -qx snps,dwc3
           fdtget /tmp/merged.dtb /reserved-memory/cont_splash_region@5c000000 label
           ! fdtget dist/gta4lwifi-overlay.dtbo /fragment@0 target-path 2>/dev/null
           python3 overlay/scripts/pack.py boot --kernel dist/Image.gz --dtb dist/gta4lwifi.dtb \
@@ -156,6 +161,9 @@ jobs:
             dist/Image.gz
             dist/gta4lwifi.dtb
             dist/kernel.config
+            dist/init
+            dist/busybox
+            dist/gta4lwifi-overlay.dtbo
             dist/build.log
             dist/INFO.txt
             dist/SHA256SUMS

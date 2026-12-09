@@ -17,6 +17,7 @@
  * Build: aarch64-linux-gnu-gcc -static -Os -o init init.c
  */
 #define _GNU_SOURCE
+#include <sched.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -165,6 +166,30 @@ static void report_blocks(void)
 	say("<6>k612: block: %d block devices total", count);
 }
 
+static int copy_file(const char *src, const char *dst, mode_t mode);
+
+static void save_pstore_to_cache(void)
+{
+	DIR *d = opendir("/sys/fs/pstore");
+	struct dirent *e;
+
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		char src[300], dst[300], prev[300];
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(src, sizeof(src), "/sys/fs/pstore/%.200s", e->d_name);
+		snprintf(dst, sizeof(dst), "/cache/k612/pstore_%.180s.log", e->d_name);
+		snprintf(prev, sizeof(prev), "/cache/k612/pstore_%.180s.prev.log", e->d_name);
+		rename(dst, prev);
+		if (!copy_file(src, dst, 0644))
+			say("<6>k612: save: copied %s to cache:%s", src, dst + 6);
+	}
+	closedir(d);
+}
+
 static void save_log_as(const char *name, int keep_prev)
 {
 	char dev[64];
@@ -206,6 +231,8 @@ static void save_log_as(const char *name, int keep_prev)
 		}
 		free(buf);
 	}
+	if (keep_prev)
+		save_pstore_to_cache();
 	sync();
 	umount("/cache");
 }
@@ -222,12 +249,12 @@ static void usb_status(const char *udc_state)
 
 	if (udc_state && udc_state[0] && !read_attr(udc_state, st, sizeof(st)))
 		say("<5>k612: usb: udc state '%s'", st);
-	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.usb/mode", 2);
-	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.usb/link_state", 2);
+	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.dwc3/mode", 2);
+	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.dwc3/link_state", 2);
 	list_dir("usb udc", "/sys/class/udc");
-	dump_file("usb regdump", "/sys/kernel/debug/usb/4e00000.usb/regdump", 400);
+	dump_file("usb regdump", "/sys/kernel/debug/usb/4e00000.dwc3/regdump", 400);
 	dump_file("usb trace", "/sys/kernel/tracing/trace", 200);
-	dump_file("usb role", "/sys/class/usb_role/4e00000.usb-role-switch/role", 1);
+	dump_file("usb role", "/sys/class/usb_role/4e00000.dwc3-role-switch/role", 1);
 }
 
 static int write_str(const char *path, const char *val)
@@ -403,6 +430,201 @@ static void usb_shell_or_reboot(void)
 	}
 }
 
+#define ANDROID_INIT "/init.android"
+
+static int copy_file(const char *src, const char *dst, mode_t mode)
+{
+	int in = open(src, O_RDONLY), out;
+	char buf[8192];
+	ssize_t n;
+
+	if (in < 0)
+		return -1;
+	out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+	if (out < 0) {
+		close(in);
+		return -1;
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0) {
+		ssize_t off = 0;
+
+		while (off < n) {
+			ssize_t w = write(out, buf + off, n - off);
+
+			if (w <= 0) {
+				close(in);
+				close(out);
+				return -1;
+			}
+			off += w;
+		}
+	}
+	close(in);
+	close(out);
+	return n < 0 ? -1 : 0;
+}
+
+/*
+ * Move the helper child into its own tmpfs chroot so Android's FreeRamdisk()
+ * removing /proc, /sys, /dev and /bin on rootfs cannot detach our mounts or
+ * delete busybox.
+ */
+static void setup_child_chroot(void)
+{
+	const char *root = "/.k612_root";
+
+	mkdir(root, 0755);
+	if (mount("tmpfs", root, "tmpfs", 0, "size=16M")) {
+		say("<4>k612: child: mount tmpfs failed: %s", strerror(errno));
+		return;
+	}
+	mkdir("/.k612_root/bin", 0755);
+	mkdir("/.k612_root/dev", 0755);
+	mkdir("/.k612_root/proc", 0755);
+	mkdir("/.k612_root/sys", 0755);
+	mkdir("/.k612_root/cache", 0755);
+	copy_file(BUSYBOX, "/.k612_root/bin/busybox", 0755);
+	copy_file("/init", "/.k612_root/init", 0755);
+
+	if (chdir(root) || chroot(".")) {
+		say("<4>k612: child: chroot failed: %s", strerror(errno));
+		return;
+	}
+	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	mount("proc", "/proc", "proc", 0, NULL);
+	mount("sysfs", "/sys", "sysfs", 0, NULL);
+	mount("debugfs", "/sys/kernel/debug", "debugfs", 0, NULL);
+	mkdir("/sys/fs/pstore", 0755);
+	mount("pstore", "/sys/fs/pstore", "pstore", 0, NULL);
+
+	if (fork() == 0) {
+		execl(BUSYBOX, "busybox", "--install", "-s", "/bin", (char *)NULL);
+		_exit(1);
+	}
+	wait(NULL);
+}
+
+static int cmdline_has(const char *flag)
+{
+	char buf[2048];
+	const char *p;
+	size_t flen = strlen(flag);
+
+	if (read_attr("/proc/cmdline", buf, sizeof(buf)))
+		return 0;
+	for (p = buf; (p = strstr(p, flag)) != NULL; p += flen) {
+		int left = (p == buf || p[-1] == ' ');
+		int right = (p[flen] == 0 || p[flen] == ' ' || p[flen] == '\n');
+
+		if (left && right)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Android mode (ramdisk has /init.android = the ROM's first-stage init):
+ * when "k612.adb" is on the kernel cmdline, leave the UDC free for Android's
+ * adbd (/config/usb_gadget/g1); otherwise keep the ACM USB shell alive in a
+ * tmpfs chroot child, then unmount /sys and /proc and exec /init.android.
+ */
+static void android_chainload(void)
+{
+	char state_path[128], st[64], ready = 0;
+	int pfd[2], i;
+	pid_t pid;
+
+	if (cmdline_has("k612.adb")) {
+		say("<5>k612: android: %s found (k612.adb: leaving UDC free for adbd)", ANDROID_INIT);
+		goto handoff;
+	}
+
+	say("<5>k612: android: %s found, chain-loading it with a USB shell kept alive", ANDROID_INIT);
+	mkdir("/bin", 0755);
+	if (fork() == 0) {
+		execl(BUSYBOX, "busybox", "--install", "-s", "/bin", (char *)NULL);
+		_exit(1);
+	}
+	wait(NULL);
+	state_path[0] = 0;
+	usb_gadget_start(state_path, sizeof(state_path));
+
+	/* give the host a few seconds to enumerate the COM port before exec */
+	for (i = 0; i < 10 && state_path[0]; i++) {
+		if (!read_attr(state_path, st, sizeof(st)) && !strcmp(st, "configured"))
+			break;
+		sleep(1);
+	}
+
+	if (pipe(pfd)) {
+		pfd[0] = pfd[1] = -1;
+	}
+	pid = fork();
+	if (pid == 0) {
+		if (pfd[0] >= 0)
+			close(pfd[0]);
+		/*
+		 * Own mount namespace + tmpfs chroot: Android's first stage
+		 * mounts /dev, /proc, /sys and runs FreeRamdisk() on rootfs.
+		 */
+		if (unshare(CLONE_NEWNS) == 0)
+			mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+		setup_child_chroot();
+		if (pfd[1] >= 0) {
+			if (write(pfd[1], "1", 1) < 0) { /* best effort */ }
+			close(pfd[1]);
+		}
+
+		/* helper: shell on the port once a PC opens it, plus periodic logs */
+		if (fork() == 0) {
+			for (;;) {
+				if (state_path[0] && !read_attr(state_path, st, sizeof(st)) &&
+				    !strcmp(st, "configured")) {
+					pid_t sh = spawn_shell(), w;
+
+					do {
+						w = wait(NULL);
+					} while (w != sh && w != -1);
+				}
+				sleep(2);
+			}
+		}
+		sleep(5);
+		save_log_as("android", 0);
+		for (i = 0; i < 40; i++) {
+			sleep(15);
+			save_log_as("android", 0);
+		}
+		_exit(0);
+	}
+	if (pfd[1] >= 0)
+		close(pfd[1]);
+	if (pfd[0] >= 0) {
+		if (read(pfd[0], &ready, 1) < 0) { /* best effort */ }
+		close(pfd[0]);
+	}
+
+handoff:
+	say("<5>k612: android: unmounting /sys and /proc, then exec %s", ANDROID_INIT);
+	if (kmsg >= 0)
+		close(kmsg);
+
+	/*
+	 * Android's FirstStageMain calls mount("sysfs", "/sys", ...) and
+	 * mount("proc", "/proc", ...) and aborts with EBUSY if already mounted.
+	 */
+	umount2("/sys/kernel/tracing", MNT_DETACH);
+	umount2("/sys/kernel/config", MNT_DETACH);
+	umount2("/sys/kernel/debug", MNT_DETACH);
+	umount2("/sys/fs/pstore", MNT_DETACH);
+	umount2("/sys", MNT_DETACH);
+	umount2("/proc", MNT_DETACH);
+
+	execl(ANDROID_INIT, "init", (char *)NULL);
+	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+	say("<3>k612: android: exec %s failed: %s", ANDROID_INIT, strerror(errno));
+}
+
 int main(int argc, char **argv)
 {
 	char buf[256];
@@ -425,6 +647,15 @@ int main(int argc, char **argv)
 
 	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	say("<5>k612: ===== gta4lwifi 6.12 phase-1 probe init =====");
+
+	if (!access(ANDROID_INIT, X_OK)) {
+		/* Android mode: short settle, report, then hand over */
+		sleep(5);
+		dump_file("deferred", "/sys/kernel/debug/devices_deferred", 60);
+		save_log();
+		android_chainload();
+		/* exec failed: fall through to the normal probe flow */
+	}
 	for (i = WAIT_SECONDS; i > 0; i -= 5) {
 		say("<5>k612: waiting for drivers to probe... %ds", i);
 		sleep(5);

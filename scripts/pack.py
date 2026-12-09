@@ -62,7 +62,43 @@ def cpio_newc(entries):
     return gzip.compress(raw, 9, mtime=0)
 
 
-def build_ramdisk(init_path, extras=()):
+def read_cpio(path):
+    """Read a (gzip'ed) newc cpio. Returns [(name, mode, data)]."""
+    raw = open(path, "rb").read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    out, off = [], 0
+    while off + 110 <= len(raw):
+        hdr = raw[off:off + 110]
+        if hdr[:6] not in (b"070701", b"070702"):
+            sys.exit("bad cpio header at %d" % off)
+        f = [int(hdr[6 + 8 * i:14 + 8 * i], 16) for i in range(13)]
+        mode, fsize, nsize = f[1], f[6], f[11]
+        name = raw[off + 110:off + 110 + nsize - 1].decode()
+        off += 110 + nsize
+        off += (4 - off % 4) % 4
+        data = raw[off:off + fsize]
+        off += fsize
+        off += (4 - off % 4) % 4
+        if name == "TRAILER!!!":
+            break
+        if name not in (".", ""):
+            out.append((name, mode, data))
+    return out
+
+
+def bootconfig_blob(text):
+    """Android bootconfig trailer appended after the ramdisk."""
+    data = text.encode()
+    if not data.endswith(b"\n"):
+        data += b"\n"
+    data += b"\0"
+    data += b"\0" * ((4 - len(data) % 4) % 4)
+    csum = sum(data) & 0xFFFFFFFF
+    return data + struct.pack("<II", len(data), csum) + b"#BOOTCONFIG\n"
+
+
+def build_ramdisk(init_path, extras=(), merge=None):
     init = open(init_path, "rb").read()
     entries = [
         ("dev", 0o040755, None),
@@ -75,13 +111,25 @@ def build_ramdisk(init_path, extras=()):
     for spec in extras:  # "path/in/ramdisk=host_file"
         name, host = spec.split("=", 1)
         entries.append((name, 0o100755, open(host, "rb").read()))
+    if merge:
+        # Android ramdisk: its /init becomes /init.android (chain-loaded)
+        have = {e[0] for e in entries}
+        for name, mode, data in read_cpio(merge):
+            if name == "init":
+                name = "init.android"
+            if name in have:
+                continue
+            entries.append((name, mode, data))
+            have.add(name)
     return cpio_newc(entries)
 
 
 def cmd_boot(a):
     kernel = open(a.kernel, "rb").read()
     dtb = open(a.dtb, "rb").read()
-    ramdisk = open(a.ramdisk, "rb").read() if a.ramdisk else build_ramdisk(a.init, a.extra or ())
+    ramdisk = open(a.ramdisk, "rb").read() if a.ramdisk else build_ramdisk(a.init, a.extra or (), a.merge_ramdisk)
+    if a.bootconfig:
+        ramdisk += bootconfig_blob(open(a.bootconfig).read())
     cmdline = a.cmdline.encode()
     if len(cmdline) > 511:
         sys.exit("cmdline too long (max 511 bytes in header v2)")
@@ -141,6 +189,8 @@ def main():
     g.add_argument("--init", help="static /init for a generated ramdisk")
     g.add_argument("--ramdisk", help="prebuilt gzip'ed cpio ramdisk")
     b.add_argument("--extra", action="append", help="name=file added to the generated ramdisk")
+    b.add_argument("--merge-ramdisk", help="Android ramdisk (cpio[.gz]) to chain-load; its init -> /init.android")
+    b.add_argument("--bootconfig", help="text file appended as Android bootconfig (needs 'bootconfig' in cmdline)")
     b.add_argument("--cmdline", default="")
     b.add_argument("--os-version", type=lambda x: int(x, 0), default=STOCK_OS_VERSION)
     b.add_argument("-o", "--output", required=True)

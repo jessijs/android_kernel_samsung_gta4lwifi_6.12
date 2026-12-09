@@ -4,6 +4,8 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
+**Status:** 🟩 Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · ⬜ Phases 3–9
+
 This repository is **not** a full kernel tree. It is an *overlay*:
 
 ```
@@ -33,15 +35,15 @@ Reference for hardware details (read-only): the 4.19 tree
 
 | Phase | Goal | Status |
 |------:|------|--------|
-| 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | ✅ done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
-| 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟡 in progress: ✅ regulators + USB serial shell, ⬜ Android ramdisk, ⬜ adb |
-| 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | |
-| 4 | Touch, buttons, vibration | |
-| 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | |
-| 6 | Battery, charging, USB-C / PD | |
-| 7 | Audio (ADSP, LPASS, codec) | |
-| 8 | Cameras, sensors, extras | |
-| 9 | Tuning and packaging | |
+| 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | 🟩 done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
+| 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟩 done (run29): regulators + USB serial shell + Android ramdisk + `/data` + APEX + Zygote + **adb** |
+| 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | ⬜ not started |
+| 4 | Touch, buttons, vibration | ⬜ not started |
+| 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | ⬜ not started |
+| 6 | Battery, charging, USB-C / PD | ⬜ not started |
+| 7 | Audio (ADSP, LPASS, codec) | ⬜ not started |
+| 8 | Cameras, sensors, extras | ⬜ not started |
+| 9 | Tuning and packaging | ⬜ not started |
 
 The big jump compared to devices that came with a GKI 5.4/5.10 kernel: the
 OneUI vendor on this tablet was built for a 4.19 downstream kernel (KGSL,
