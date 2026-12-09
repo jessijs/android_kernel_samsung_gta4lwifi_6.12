@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · ⬜ Phases 3–9
+**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (kernel: native MSM DRM display, NT36523 panel, DCS backlight, Adreno 610) · ⬜ Phases 4–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -55,4 +55,15 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 16 (28) | `dwc3 4e00000.dwc3` probed cleanly; `adb` did not enumerate yet | `boot.log` confirmed `4e00000.dwc3` and empty deferred list. | Add `save_pstore_to_cache()` in `probe-init` to persist `/sys/fs/pstore/*` (ECC=16) to `cache:/k612/` on the next 6.12 boot. |
 | 17 (29) | ✅ **Phase 2 done: `adb` working on Android 6.12** (`R9XNA0F4FTL device`, `Linux localhost 6.12.97-gta4lwifi+`, 6.4 MB `logcat`) | `pstore_console-ramoops-0.log` revealed: (1) `loglevel=8 ignore_loglevel` stalled boot ~50 s printing `LibBpfLoader` on `fbcon` (switched to `loglevel=4`); (2) `udc 4e00000.dwc3: failed to start g1: -19` (`-ENODEV`) because `persist.sys.usb.config=mtp,adb` linked `ffs.mtp` without Java `MtpService` (no display yet). Switching `persist.sys.usb.config` to `adb` brought `adbd` online in ~31 s with `/data` (FsCrypt), `/vendor/firmware_mnt`, `/vendor/dsp`, `/vendor/bt_firmware`, APEXes and `Zygote` running. | Phase 3 (Display / backlight / Adreno 610). |
 
-Next steps: ⬜ Phase 3 — Display (MSM DRM + DSI panel `nt36523_lce_panda_video`), backlight, Adreno 610.
+## 🟩 Phase 3: native display, backlight, Adreno 610 (DONE in kernel)
+
+🟩 Step 3A: Native MSM DRM (DPU `0x60030000` + DSI0 14nm PHY) + Novatek NT36523 LCE Panda panel (`1200x2000@60Hz`, 405 DCS init commands verified against stock `dtbo_backup.img`) + DCS backlight (`512` → `3500` verified visually).
+🟩 Step 3B: Adreno 610 GPU (`5900000.gpu`, `a630_sqe.fw` + `a610_zap.mdt` authenticated by TZ, `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr=17/wptr=17`, `devfreq` 320–950 MHz) + `/dev/dri/card0` & `/dev/dri/renderD128`.
+🟨 Step 3C: Android graphics userspace (`drm_hwcomposer` + `minigbm` + Mesa Freedreno/Turnip or AOSP test base).
+
+| Build (run) | Result | Evidence | Fix in next build |
+|------:|--------|----------|-------------------|
+| 18 (32) | ✅ **Native MSM DRM display + NT36523 panel + DCS backlight working on first try** | `dpu hardware revision:0x60030000`, `DSI-1 connected 1200x2000`, `fb0: msmdrmfb`, `/sys/class/backlight/5e94000.dsi.0` (`512` → `3500` visually confirmed), `deferred: (empty)`. `pm6125_l9` (1.8 V) + `pm6125_l18` (1.232 V), TLMM GPIO 81 (reset) + GPIO 71 (`vcc-gpios`). | Enable `&gpu` and drop `chosen/framebuffer@5c000000` so `msm` registers as `/dev/dri/card0`. |
+| 19 (33) | ✅ **Adreno 610 GPU initialized + `/dev/dri/card0` & `renderD128` active** | `bound 5900000.gpu`, `loaded qcom/a630_sqe.fw`, `loaded qcom/a610_zap.mdt`, debugfs `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr: 17 / wptr: 17`, `devfreq` 320–950 MHz (7 OPPs, speed bin 2), `deferred: (empty)`. | Phase 3C (userspace HWC/Mesa) and Phase 4 (touchscreen/buttons/vibration). |
+
+Next steps: 🟨 Phase 3C (Android graphics userspace: `drm_hwcomposer` + `minigbm` + Mesa Freedreno/Turnip) and ⬜ Phase 4 (touch/buttons/vibration).

@@ -4,7 +4,7 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
-**Status:** 🟩 Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · ⬜ Phases 3–9
+**Status:** 🟩 Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · 🟩 Phase 3 done in kernel (native MSM DRM display `/dev/dri/card0`, NT36523 LCE Panda panel, DCS backlight, Adreno 610 `/dev/dri/renderD128`) · ⬜ Phases 4–9
 
 This repository is **not** a full kernel tree. It is an *overlay*:
 
@@ -12,7 +12,7 @@ This repository is **not** a full kernel tree. It is an *overlay*:
 configs/gta4lwifi.fragment      kernel config on top of gki_defconfig
 configs/cmdline-phase1.txt      kernel command line written into boot.img
 dts/qcom/                       device tree for gta4lwifi (on top of upstream sm6115.dtsi)
-patches/                        patches applied to ACK (none yet)
+patches/                        patches applied to ACK (NT36523 LCE Panda panel)
 probe-init/init.c               tiny static /init used by the phase-1 boot image
 scripts/apply_overlay.sh        copies the overlay into an ACK checkout
 scripts/pack.py                 builds boot.img (header v2, stock layout) and dtbo.img
@@ -37,7 +37,7 @@ Reference for hardware details (read-only): the 4.19 tree
 |------:|------|--------|
 | 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | 🟩 done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
 | 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟩 done (run29): regulators + USB serial shell + Android ramdisk + `/data` + APEX + Zygote + **adb** |
-| 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | ⬜ not started |
+| 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | 🟩 done in kernel (run32–33): DPU + DSI0 + NT36523 LCE Panda (`1200x2000@60Hz`), DCS backlight, Adreno 610 (`gpu-initialized: 1`, `devfreq` 320–950 MHz) on `/dev/dri/card0` & `renderD128` (🟨 userspace HWC/Mesa next) |
 | 4 | Touch, buttons, vibration | ⬜ not started |
 | 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | ⬜ not started |
 | 6 | Battery, charging, USB-C / PD | ⬜ not started |
