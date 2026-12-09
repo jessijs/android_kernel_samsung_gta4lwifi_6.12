@@ -17,6 +17,7 @@
  * Build: aarch64-linux-gnu-gcc -static -Os -o init init.c
  */
 #define _GNU_SOURCE
+#include <sched.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -403,6 +404,67 @@ static void usb_shell_or_reboot(void)
 	}
 }
 
+#define ANDROID_INIT "/init.android"
+
+/*
+ * Android mode (ramdisk has /init.android = the ROM's first-stage init):
+ * keep a USB shell alive in a child, save dmesg to cache:/k612/android.log
+ * every 15 s for 10 min, and exec the Android init as PID 1.
+ */
+static void android_chainload(void)
+{
+	char state_path[128], st[64];
+	pid_t pid;
+
+	say("<5>k612: android: %s found, chain-loading it with a USB shell kept alive", ANDROID_INIT);
+	mkdir("/bin", 0755);
+	if (fork() == 0) {
+		execl(BUSYBOX, "busybox", "--install", "-s", "/bin", (char *)NULL);
+		_exit(1);
+	}
+	wait(NULL);
+	state_path[0] = 0;
+	usb_gadget_start(state_path, sizeof(state_path));
+
+	pid = fork();
+	if (pid == 0) {
+		int i;
+
+		/*
+		 * Own mount namespace: Android's first stage moves /dev, /proc,
+		 * /sys into the new root and frees the ramdisk; keep our view.
+		 */
+		if (unshare(CLONE_NEWNS) == 0)
+			mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+
+		/* helper: shell on the port once a PC opens it, plus periodic logs */
+		if (fork() == 0) {
+			for (;;) {
+				if (state_path[0] && !read_attr(state_path, st, sizeof(st)) &&
+				    !strcmp(st, "configured")) {
+					pid_t sh = spawn_shell(), w;
+
+					do {
+						w = wait(NULL);
+					} while (w != sh && w != -1);
+				}
+				sleep(2);
+			}
+		}
+		for (i = 0; i < 40; i++) {
+			sleep(15);
+			save_log_as("android", 0);
+		}
+		_exit(0);
+	}
+	say("<5>k612: android: exec %s", ANDROID_INIT);
+	if (kmsg >= 0)
+		close(kmsg);
+	execl(ANDROID_INIT, "init", (char *)NULL);
+	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+	say("<3>k612: android: exec %s failed: %s", ANDROID_INIT, strerror(errno));
+}
+
 int main(int argc, char **argv)
 {
 	char buf[256];
@@ -425,6 +487,15 @@ int main(int argc, char **argv)
 
 	kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	say("<5>k612: ===== gta4lwifi 6.12 phase-1 probe init =====");
+
+	if (!access(ANDROID_INIT, X_OK)) {
+		/* Android mode: short settle, report, then hand over */
+		sleep(5);
+		dump_file("deferred", "/sys/kernel/debug/devices_deferred", 60);
+		save_log();
+		android_chainload();
+		/* exec failed: fall through to the normal probe flow */
+	}
 	for (i = WAIT_SECONDS; i > 0; i -= 5) {
 		say("<5>k612: waiting for drivers to probe... %ds", i);
 		sleep(5);

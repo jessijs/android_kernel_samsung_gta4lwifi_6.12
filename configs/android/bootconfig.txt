@@ -1,0 +1,4 @@
+androidboot.boot_devices = "soc@0/4744000.mmc"
+androidboot.bootdevice = "4744000.mmc"
+androidboot.hardware = "qcom"
+androidboot.selinux = "permissive"

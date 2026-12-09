@@ -110,6 +110,9 @@ jobs:
           cd "busybox-${BB_VER}"
           make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          # applets keep working after Android frees the ramdisk (/bin links gone)
+          sed -i 's/^# CONFIG_FEATURE_SH_STANDALONE is not set/CONFIG_FEATURE_SH_STANDALONE=y/; s/^# CONFIG_FEATURE_PREFER_APPLETS is not set/CONFIG_FEATURE_PREFER_APPLETS=y/' .config
+          yes "" | make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig >/dev/null
           make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" busybox
           aarch64-linux-gnu-strip busybox
           mkdir -p ../dist && cp busybox ../dist/busybox
@@ -156,6 +159,9 @@ jobs:
             dist/Image.gz
             dist/gta4lwifi.dtb
             dist/kernel.config
+            dist/init
+            dist/busybox
+            dist/gta4lwifi-overlay.dtbo
             dist/build.log
             dist/INFO.txt
             dist/SHA256SUMS
