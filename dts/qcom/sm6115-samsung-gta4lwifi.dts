@@ -76,8 +76,8 @@
 			ftrace-size = <0x40000>;
 			pmsg-size = <0x40000>;
 			ecc-size = <16>;
-			/* uncached: every printk reaches DRAM before a TZ/NOC reset */
-			mem-type = <1>;
+			/* write-combine (Normal NC): allows unaligned ARM64 writes to /dev/pmsg0 */
+			mem-type = <0>;
 		};
 
 		sec_debug_region@71400000 {
