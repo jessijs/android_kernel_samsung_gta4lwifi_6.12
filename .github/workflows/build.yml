@@ -134,6 +134,7 @@ jobs:
           # nodes the Samsung ABL "Device Tree update" requires (else Download Mode)
           fdtget -l /tmp/merged.dtb /soc/spi@4a80000 | grep -qx novatek@0
           fdtget /tmp/merged.dtb /soc/sdhci@4744000 status | grep -qx okay
+          fdtget /tmp/merged.dtb /soc/usb@4ef8800/dwc3@4e00000 compatible | grep -qx snps,dwc3
           fdtget /tmp/merged.dtb /reserved-memory/cont_splash_region@5c000000 label
           ! fdtget dist/gta4lwifi-overlay.dtbo /fragment@0 target-path 2>/dev/null
           python3 overlay/scripts/pack.py boot --kernel dist/Image.gz --dtb dist/gta4lwifi.dtb \

@@ -223,12 +223,12 @@ static void usb_status(const char *udc_state)
 
 	if (udc_state && udc_state[0] && !read_attr(udc_state, st, sizeof(st)))
 		say("<5>k612: usb: udc state '%s'", st);
-	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.usb/mode", 2);
-	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.usb/link_state", 2);
+	dump_file("usb dwc3 mode", "/sys/kernel/debug/usb/4e00000.dwc3/mode", 2);
+	dump_file("usb dwc3 link", "/sys/kernel/debug/usb/4e00000.dwc3/link_state", 2);
 	list_dir("usb udc", "/sys/class/udc");
-	dump_file("usb regdump", "/sys/kernel/debug/usb/4e00000.usb/regdump", 400);
+	dump_file("usb regdump", "/sys/kernel/debug/usb/4e00000.dwc3/regdump", 400);
 	dump_file("usb trace", "/sys/kernel/tracing/trace", 200);
-	dump_file("usb role", "/sys/class/usb_role/4e00000.usb-role-switch/role", 1);
+	dump_file("usb role", "/sys/class/usb_role/4e00000.dwc3-role-switch/role", 1);
 }
 
 static int write_str(const char *path, const char *val)
@@ -478,16 +478,40 @@ static void setup_child_chroot(void)
 	wait(NULL);
 }
 
+static int cmdline_has(const char *flag)
+{
+	char buf[2048];
+	const char *p;
+	size_t flen = strlen(flag);
+
+	if (read_attr("/proc/cmdline", buf, sizeof(buf)))
+		return 0;
+	for (p = buf; (p = strstr(p, flag)) != NULL; p += flen) {
+		int left = (p == buf || p[-1] == ' ');
+		int right = (p[flen] == 0 || p[flen] == ' ' || p[flen] == '\n');
+
+		if (left && right)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Android mode (ramdisk has /init.android = the ROM's first-stage init):
- * keep a USB shell alive in a child, save dmesg to cache:/k612/android.log
- * every 15 s for 10 min, and exec the Android init as PID 1.
+ * when "k612.adb" is on the kernel cmdline, leave the UDC free for Android's
+ * adbd (/config/usb_gadget/g1); otherwise keep the ACM USB shell alive in a
+ * tmpfs chroot child, then unmount /sys and /proc and exec /init.android.
  */
 static void android_chainload(void)
 {
 	char state_path[128], st[64], ready = 0;
 	int pfd[2], i;
 	pid_t pid;
+
+	if (cmdline_has("k612.adb")) {
+		say("<5>k612: android: %s found (k612.adb: leaving UDC free for adbd)", ANDROID_INIT);
+		goto handoff;
+	}
 
 	say("<5>k612: android: %s found, chain-loading it with a USB shell kept alive", ANDROID_INIT);
 	mkdir("/bin", 0755);
@@ -554,6 +578,7 @@ static void android_chainload(void)
 		close(pfd[0]);
 	}
 
+handoff:
 	say("<5>k612: android: unmounting /sys and /proc, then exec %s", ANDROID_INIT);
 	if (kmsg >= 0)
 		close(kmsg);

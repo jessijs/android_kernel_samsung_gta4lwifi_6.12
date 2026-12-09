@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, 🟡 Android init: first stage + super + second stage, ⬜ adb) · ⬜ Phases 3–9
+**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, ✅ Android init + `/data` + APEX, 🟡 adb) · ⬜ Phases 3–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -50,5 +50,6 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 12 (21) | Stopped at `android: exec /init.android`; Windows USB unknown device | Live test via `unshare -m` on COM7 showed two causes: (1) `mount("sysfs", "/sys", ...)` failed with `EBUSY`; (2) ROM's `/init` is Android 11 (API 30) and ignores `/proc/bootconfig`, so it looked for `soc/4744000.sdhci` from ABL cmdline instead of `soc@0/4744000.mmc`. | Sync child `unshare` + unmount `/sys` & `/proc` before `exec /init.android`; rename `soc@0` → `soc` and `mmc@4744000` → `sdhci@4744000` in `sm6115.dtsi`. |
 | 13 (25) | ✅ **First stage + `super` + SELinux + second stage reached**; kernel Oops at 26.27 s (`T265`) | `/sys/devices/platform/soc/4744000.sdhci` confirmed; `metadata`, `system` (`dm-0`), `vendor` (`dm-1`), `product` (`dm-2`), `odm` (`dm-3`) mounted; `SwitchRoot` to `/system`; SELinux loaded; `servicemanager`, `hwservicemanager`, `vndservicemanager`, `boringssl_self_test`, `init.*.rc`, `/cache` mounted; Oops `Unable to handle kernel paging request at virtual address ffffffc082bc0013` froze on line 1; `pstore` lost to PS_HOLD DRAM bit-flips (`ecc=0`) and `FreeRamdisk()` detached child `/proc`. | Isolate helper child in a `tmpfs` chroot in `probe-init/init.c` and enable `ecc-size = <16>` in `ramoops@71300000` to capture the full Oops Call trace. |
 | 14 (26) | ✅ **Oops root cause captured** via `pstore` (`ecc-size = 16`) + `tmpfs` chroot on COM7 | `console-ramoops-0` (3,160 ECC-corrected bytes) showed ARM64 Alignment Fault (`ISS=0x61`) at `0x71380013` (`ramoops` pmsg region) in `write_pmsg` → `ramoops_pstore_write_user` → `__arch_copy_from_user`: `mem-type = <1>` (Device memory) forbids unaligned writes when Android writes `/dev/pmsg0`. | Change `mem-type = <1>` to `mem-type = <0>` (write-combine / Normal NC) while keeping `ecc-size = <16>`. |
+| 15 (27) | ✅ **Android booted past 26 s: `/data` (`f2fs`), APEXes and HALs up**; clean reboot to TWRP after ~1 min | No kernel Oops. `/data/tombstones` recorded crashes only in `display.composer-service` (Phase 3) and `camera.provider@2.4` (Phase 8), with `/apex/com.android.runtime` and `vndk.v30` loaded. `adbd` did not bind because `/vendor/etc/init/hw/init.target.rc` sets `sys.usb.controller=4e00000.dwc3` (while 6.12 exposed `4e00000.usb`) and `probe-init` held the UDC with the ACM gadget. | Rename `usb@4e00000` → `dwc3@4e00000` in `sm6115.dtsi`, ensure `CONFIG_USB_CONFIGFS_F_FS=y` in fragment, and add `k612.adb` cmdline flag in `probe-init` to leave UDC free for `adbd` (Plan B: `androidboot.usbcontroller=4e00000.usb`). |
 
-Next steps: 🟡 test run27 past 26 s in Android second stage, ⬜ adb.
+Next steps: 🟡 test `adb` on 6.12 (run28) to finish Phase 2.
