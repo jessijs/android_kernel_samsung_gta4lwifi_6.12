@@ -62,22 +62,26 @@ def cpio_newc(entries):
     return gzip.compress(raw, 9, mtime=0)
 
 
-def build_ramdisk(init_path):
+def build_ramdisk(init_path, extras=()):
     init = open(init_path, "rb").read()
     entries = [
         ("dev", 0o040755, None),
         ("proc", 0o040755, None),
         ("sys", 0o040755, None),
         ("cache", 0o040755, None),
+        ("bin", 0o040755, None),
         ("init", 0o100750, init),
     ]
+    for spec in extras:  # "path/in/ramdisk=host_file"
+        name, host = spec.split("=", 1)
+        entries.append((name, 0o100755, open(host, "rb").read()))
     return cpio_newc(entries)
 
 
 def cmd_boot(a):
     kernel = open(a.kernel, "rb").read()
     dtb = open(a.dtb, "rb").read()
-    ramdisk = open(a.ramdisk, "rb").read() if a.ramdisk else build_ramdisk(a.init)
+    ramdisk = open(a.ramdisk, "rb").read() if a.ramdisk else build_ramdisk(a.init, a.extra or ())
     cmdline = a.cmdline.encode()
     if len(cmdline) > 511:
         sys.exit("cmdline too long (max 511 bytes in header v2)")
@@ -136,6 +140,7 @@ def main():
     g = b.add_mutually_exclusive_group(required=True)
     g.add_argument("--init", help="static /init for a generated ramdisk")
     g.add_argument("--ramdisk", help="prebuilt gzip'ed cpio ramdisk")
+    b.add_argument("--extra", action="append", help="name=file added to the generated ramdisk")
     b.add_argument("--cmdline", default="")
     b.add_argument("--os-version", type=lambda x: int(x, 0), default=STOCK_OS_VERSION)
     b.add_argument("-o", "--output", required=True)
