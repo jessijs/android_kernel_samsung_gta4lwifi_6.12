@@ -37,10 +37,13 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 
 ## 🟡 Phase 2: regulators, USB, Android ramdisk
 
-Step 1: USB peripheral with a serial shell (CDC ACM gadget + busybox).
+✅ Step 1: USB peripheral with a serial shell (CDC ACM gadget + busybox).
 
 | Build (run) | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
 | 8 (12) | No COM port | boot.log written before the USB step; no record. | Save `usb.log` with UDC/dwc3 state every 15 s. |
 | 9 (14) | No COM port, clean reboot | `link acm: No such file or directory`, `failed to start k612: -22`. configfs resolves symlink targets from the cwd. | Absolute symlink target. |
 | 10 (16) | Gadget bound, no COM port | `dwc3 4e00000.usb: failed to enable ep0out`, UDC `not attached`. | `qcom,select-utmi-as-pipe-clk` (USB2-only PIPE clock), regdump + dwc3 trace in usb.log. |
+| 11 (17) | ✅ **COM port on Windows, `k612#` shell over USB** | UDC `configured`, `high-speed`; trace: `Set Endpoint Configuration --> Successful`, Get Device Descriptor answered; L4 925 mV, L12 1.8 V, L15 3.0 V supplying the qusb2 phy. | - |
+
+Next steps: ⬜ boot the Android ramdisk (first stage init, super/dm, SELinux) with the shell kept as a fallback, ⬜ adb.
