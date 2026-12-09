@@ -4,7 +4,7 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
-**Status:** ✅ Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟡 Phase 2 in progress (✅ regulators + USB serial shell, ⬜ Android init, ⬜ adb) · ⬜ Phases 3–9
+**Status:** ✅ Phase 1 done (boots to /init, eMMC, cpufreq, watchdog) · 🟡 Phase 2 in progress (✅ regulators + USB serial shell, 🟡 Android init: first stage + super + second stage reached, ⬜ adb) · ⬜ Phases 3–9
 
 This repository is **not** a full kernel tree. It is an *overlay*:
 
@@ -36,7 +36,7 @@ Reference for hardware details (read-only): the 4.19 tree
 | Phase | Goal | Status |
 |------:|------|--------|
 | 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | ✅ done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
-| 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟡 in progress: ✅ regulators + USB serial shell, ⬜ Android ramdisk, ⬜ adb |
+| 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟡 in progress: ✅ regulators + USB serial shell, 🟡 Android ramdisk (first stage + super + second stage), ⬜ adb |
 | 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610 | |
 | 4 | Touch, buttons, vibration | |
 | 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | |

@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, ⬜ Android init, ⬜ adb) · ⬜ Phases 3–9
+**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, 🟡 Android init: first stage + super + second stage, ⬜ adb) · ⬜ Phases 3–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -47,5 +47,7 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 9 (14) | No COM port, clean reboot | `link acm: No such file or directory`, `failed to start k612: -22`. configfs resolves symlink targets from the cwd. | Absolute symlink target. |
 | 10 (16) | Gadget bound, no COM port | `dwc3 4e00000.usb: failed to enable ep0out`, UDC `not attached`. | `qcom,select-utmi-as-pipe-clk` (USB2-only PIPE clock), regdump + dwc3 trace in usb.log. |
 | 11 (17) | ✅ **COM port on Windows, `k612#` shell over USB** | UDC `configured`, `high-speed`; trace: `Set Endpoint Configuration --> Successful`, Get Device Descriptor answered; L4 925 mV, L12 1.8 V, L15 3.0 V supplying the qusb2 phy. | - |
+| 12 (21) | Stopped at `android: exec /init.android`; Windows USB unknown device | Live test via `unshare -m` on COM7 showed two causes: (1) `mount("sysfs", "/sys", ...)` failed with `EBUSY`; (2) ROM's `/init` is Android 11 (API 30) and ignores `/proc/bootconfig`, so it looked for `soc/4744000.sdhci` from ABL cmdline instead of `soc@0/4744000.mmc`. | Sync child `unshare` + unmount `/sys` & `/proc` before `exec /init.android`; rename `soc@0` → `soc` and `mmc@4744000` → `sdhci@4744000` in `sm6115.dtsi`. |
+| 13 (25) | ✅ **First stage + `super` + SELinux + second stage reached**; kernel Oops at 26.27 s (`T265`) | `/sys/devices/platform/soc/4744000.sdhci` confirmed; `metadata`, `system` (`dm-0`), `vendor` (`dm-1`), `product` (`dm-2`), `odm` (`dm-3`) mounted; `SwitchRoot` to `/system`; SELinux loaded; `servicemanager`, `hwservicemanager`, `vndservicemanager`, `boringssl_self_test`, `init.*.rc`, `/cache` mounted; Oops `Unable to handle kernel paging request at virtual address ffffffc082bc0013` froze on line 1; `pstore` lost to PS_HOLD DRAM bit-flips (`ecc=0`) and `FreeRamdisk()` detached child `/proc`. | Isolate helper child in a `tmpfs` chroot in `probe-init/init.c` and enable `ecc-size = <16>` in `ramoops@71300000` to capture the full Oops Call trace. |
 
-Next steps: ⬜ boot the Android ramdisk (first stage init, super/dm, SELinux) with the shell kept as a fallback, ⬜ adb.
+Next steps: 🟡 capture and fix the 26.27 s kernel Oops in Android second stage, ⬜ adb.

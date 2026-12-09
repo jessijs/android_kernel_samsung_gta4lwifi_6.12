@@ -406,6 +406,78 @@ static void usb_shell_or_reboot(void)
 
 #define ANDROID_INIT "/init.android"
 
+static int copy_file(const char *src, const char *dst, mode_t mode)
+{
+	int in = open(src, O_RDONLY), out;
+	char buf[8192];
+	ssize_t n;
+
+	if (in < 0)
+		return -1;
+	out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+	if (out < 0) {
+		close(in);
+		return -1;
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0) {
+		ssize_t off = 0;
+
+		while (off < n) {
+			ssize_t w = write(out, buf + off, n - off);
+
+			if (w <= 0) {
+				close(in);
+				close(out);
+				return -1;
+			}
+			off += w;
+		}
+	}
+	close(in);
+	close(out);
+	return n < 0 ? -1 : 0;
+}
+
+/*
+ * Move the helper child into its own tmpfs chroot so Android's FreeRamdisk()
+ * removing /proc, /sys, /dev and /bin on rootfs cannot detach our mounts or
+ * delete busybox.
+ */
+static void setup_child_chroot(void)
+{
+	const char *root = "/.k612_root";
+
+	mkdir(root, 0755);
+	if (mount("tmpfs", root, "tmpfs", 0, "size=16M")) {
+		say("<4>k612: child: mount tmpfs failed: %s", strerror(errno));
+		return;
+	}
+	mkdir("/.k612_root/bin", 0755);
+	mkdir("/.k612_root/dev", 0755);
+	mkdir("/.k612_root/proc", 0755);
+	mkdir("/.k612_root/sys", 0755);
+	mkdir("/.k612_root/cache", 0755);
+	copy_file(BUSYBOX, "/.k612_root/bin/busybox", 0755);
+	copy_file("/init", "/.k612_root/init", 0755);
+
+	if (chdir(root) || chroot(".")) {
+		say("<4>k612: child: chroot failed: %s", strerror(errno));
+		return;
+	}
+	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	mount("proc", "/proc", "proc", 0, NULL);
+	mount("sysfs", "/sys", "sysfs", 0, NULL);
+	mount("debugfs", "/sys/kernel/debug", "debugfs", 0, NULL);
+	mkdir("/sys/fs/pstore", 0755);
+	mount("pstore", "/sys/fs/pstore", "pstore", 0, NULL);
+
+	if (fork() == 0) {
+		execl(BUSYBOX, "busybox", "--install", "-s", "/bin", (char *)NULL);
+		_exit(1);
+	}
+	wait(NULL);
+}
+
 /*
  * Android mode (ramdisk has /init.android = the ROM's first-stage init):
  * keep a USB shell alive in a child, save dmesg to cache:/k612/android.log
@@ -442,12 +514,12 @@ static void android_chainload(void)
 		if (pfd[0] >= 0)
 			close(pfd[0]);
 		/*
-		 * Own mount namespace: Android's first stage mounts /dev, /proc,
-		 * /sys and frees the ramdisk; keep our view isolated before PID 1
-		 * unmounts /sys and /proc.
+		 * Own mount namespace + tmpfs chroot: Android's first stage
+		 * mounts /dev, /proc, /sys and runs FreeRamdisk() on rootfs.
 		 */
 		if (unshare(CLONE_NEWNS) == 0)
 			mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+		setup_child_chroot();
 		if (pfd[1] >= 0) {
 			if (write(pfd[1], "1", 1) < 0) { /* best effort */ }
 			close(pfd[1]);
