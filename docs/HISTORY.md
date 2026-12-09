@@ -1,5 +1,7 @@
 # Bring-up history
 
+**Status:** ✅ Phase 1 · 🟡 Phase 2 (✅ USB shell, ⬜ Android init, ⬜ adb) · ⬜ Phases 3–9
+
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
 `/sys/fs/pstore` and `cache:/k612/boot.log`) and the fix.
