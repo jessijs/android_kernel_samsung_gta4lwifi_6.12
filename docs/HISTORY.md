@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · ⬜ Phases 3–9
+**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (MSM DRM display, NT36523 panel, DCS backlight, Adreno 610, DMA-BUF heaps, **LineageOS 24 / Android 17 UI rendered on screen** via Mesa3D 26.2.3 Freedreno + `drm_hwcomposer` HWC3 + `minigbm_msm`) · ⬜ Phases 4–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -55,4 +55,17 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 16 (28) | `dwc3 4e00000.dwc3` probed cleanly; `adb` did not enumerate yet | `boot.log` confirmed `4e00000.dwc3` and empty deferred list. | Add `save_pstore_to_cache()` in `probe-init` to persist `/sys/fs/pstore/*` (ECC=16) to `cache:/k612/` on the next 6.12 boot. |
 | 17 (29) | ✅ **Phase 2 done: `adb` working on Android 6.12** (`R9XNA0F4FTL device`, `Linux localhost 6.12.97-gta4lwifi+`, 6.4 MB `logcat`) | `pstore_console-ramoops-0.log` revealed: (1) `loglevel=8 ignore_loglevel` stalled boot ~50 s printing `LibBpfLoader` on `fbcon` (switched to `loglevel=4`); (2) `udc 4e00000.dwc3: failed to start g1: -19` (`-ENODEV`) because `persist.sys.usb.config=mtp,adb` linked `ffs.mtp` without Java `MtpService` (no display yet). Switching `persist.sys.usb.config` to `adb` brought `adbd` online in ~31 s with `/data` (FsCrypt), `/vendor/firmware_mnt`, `/vendor/dsp`, `/vendor/bt_firmware`, APEXes and `Zygote` running. | Phase 3 (Display / backlight / Adreno 610). |
 
-Next steps: ⬜ Phase 3 — Display (MSM DRM + DSI panel `nt36523_lce_panda_video`), backlight, Adreno 610.
+## 🟩 Phase 3: native display, backlight, Adreno 610 & Android 17 UI (DONE)
+
+🟩 Step 3A: Native MSM DRM (DPU `0x60030000` + DSI0 14nm PHY) + Novatek NT36523 LCE Panda panel (`1200x2000@60Hz`, 405 DCS init commands verified against stock `dtbo_backup.img`) + DCS backlight (`512` → `3500` verified visually).
+🟩 Step 3B: Adreno 610 GPU (`5900000.gpu`, `a630_sqe.fw` + `a610_zap.mdt` authenticated by TZ, `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr=17/wptr=17`, `devfreq` 320–950 MHz) + `/dev/dri/card0` & `/dev/dri/renderD128` + DMA-BUF heaps (`/dev/dma_heap/{system,system-uncached,reserved}`).
+🟩 Step 3C: Mainline Android graphics stack on LineageOS 24.0 (Android 17 `userdebug`) rendered live on screen: **Mesa3D 26.2.3 Freedreno (`FD610`, OpenGL ES 3.2) + Turnip Vulkan**, **`drm_hwcomposer` HWC3** (`0` failed atomic commits), and **`minigbm_msm` Gralloc 4.0** (`mapper@4.0` + `allocator@4.0`).
+
+| Build (run) | Result | Evidence | Fix in next build |
+|------:|--------|----------|-------------------|
+| 18 (32) | ✅ **Native MSM DRM display + NT36523 panel + DCS backlight working on first try** | `dpu hardware revision:0x60030000`, `DSI-1 connected 1200x2000`, `fb0: msmdrmfb`, `/sys/class/backlight/5e94000.dsi.0` (`512` → `3500` visually confirmed), `deferred: (empty)`. `pm6125_l9` (1.8 V) + `pm6125_l18` (1.232 V), TLMM GPIO 81 (reset) + GPIO 71 (`vcc-gpios`). | Enable `&gpu` and drop `chosen/framebuffer@5c000000` so `msm` registers as `/dev/dri/card0`. |
+| 19 (33) | ✅ **Adreno 610 GPU initialized + `/dev/dri/card0` & `renderD128` active** | `bound 5900000.gpu`, `loaded qcom/a630_sqe.fw`, `loaded qcom/a610_zap.mdt`, debugfs `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr: 17 / wptr: 17`, `devfreq` 320–950 MHz (7 OPPs, speed bin 2), `deferred: (empty)`. | Enable `CONFIG_DMABUF_HEAPS_SYSTEM=y` and `CONFIG_DMABUF_HEAPS_CMA=y` for Android gralloc/minigbm. |
+| 20 (34) | ✅ **DMA-BUF heaps active + LineageOS 24 (Android 17) booted stably on 6.12 with native `adb`** | `/dev/dma_heap/{system,system-uncached,reserved}` active. Fixed 4 legacy 4.19 ROM blockers: `/vendor/etc/cgroups.json` (`schedtune` optional), `fstab` without ICE, 4 KB software Keymaster 4.0 shim (`libskeymaster4device.so` → `libkeymaster4.so`), and removed `ro.bpf.kver_override=5.10.239` in `/product/etc/build.prop` (`netd1shot` `getsockoptTest()` abort). All 38 APEXes, `keystore2`, `netd`, `zygote`, `adbd` running stably. | Build & deploy Mesa3D 26.2.3 Freedreno/Turnip + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0 in `/vendor`. |
+| 21 (3C) | ✅ **Phase 3 DONE: LineageOS 24 (Android 17) UI rendered live on screen on Linux 6.12.97** | Built Mesa3D 26.2.3 Freedreno/Turnip + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0 via CI (`build-gfx-phase3c.yml`, adding `backend_mock.c` + `virtgpu*.c` to `libminigbm_gralloc_msm.so`). Verified `GLES: freedreno, FD610, OpenGL ES 3.2 Mesa 26.2.3`, `1200x2000 @ 60 Hz`, `0` failed HWC atomic commits. Key Android 17 + 6.12 fixes: `vendor.minigbm.avoid_ubwc=true` + `ro.vendor.hwc.use_overlay_planes=0` + `ro.vendor.hwc.drm.avoid_using_alpha_bits_for_framebuffer=1` (resolved black physical panel), `sys.use_memfd=true` (replaced removed `/dev/ashmem`), 64-bit-only `ro.zygote=zygote64` + `abilist=arm64-v8a` (matching 64-bit Mesa build), and clean `/data` Format Data (resolved 4.19 QSEECOM `INVALID_KEY_BLOB` in `LockSettingsService`). | Phase 4 (Novatek touchscreen `spi@4a80000`, buttons, PMI632 vibrator). |
+
+Next steps: ⬜ Phase 4 (touchscreen, buttons, vibration).

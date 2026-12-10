@@ -1,0 +1,389 @@
+name: Build Phase 3C Graphics Stack (ARM64 Android 17)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  mesa-freedreno:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build python3-mako python3-yaml python3-ply \
+            bison flex pkg-config glslang-tools spirv-tools \
+            bindgen cbindgen libclang-dev ccache patchelf
+          python3 -m pip install --break-system-packages --upgrade meson || true
+          meson --version
+
+      - name: Locate Android NDK
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
+          fi
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+          ls -la "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+
+      - name: Create Meson Android ARM64 cross-file
+        run: |
+          mkdir -p "$HOME/sysroot/lib/pkgconfig" "$HOME/sysroot/include"
+          cat > "$HOME/android-arm64.ini" <<EOF
+          [constants]
+          ndk = '${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin'
+
+          [binaries]
+          c = [ndk / 'aarch64-linux-android35-clang', '-Wno-error']
+          cpp = [ndk / 'aarch64-linux-android35-clang++', '-Wno-error']
+          ar = ndk / 'llvm-ar'
+          strip = ndk / 'llvm-strip'
+          pkg-config = 'pkg-config'
+          pkgconfig = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-I${HOME}/sysroot/include']
+          cpp_args = ['-I${HOME}/sysroot/include']
+          c_link_args = ['-L${HOME}/sysroot/lib', '-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-L${HOME}/sysroot/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384']
+
+          [properties]
+          pkg_config_libdir = '${HOME}/sysroot/lib/pkgconfig'
+          needs_exe_wrapper = true
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+          cat "$HOME/android-arm64.ini"
+
+      - name: Build libdrm for Android ARM64
+        run: |
+          curl -fSL https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz -o libdrm.tar.xz
+          mkdir -p libdrm && tar -xf libdrm.tar.xz --strip-components=1 -C libdrm
+          cd libdrm
+          meson setup build \
+            --cross-file "$HOME/android-arm64.ini" \
+            --prefix="$HOME/sysroot" \
+            --libdir=lib \
+            -Dbuildtype=release \
+            -Ddefault_library=shared \
+            -Dfreedreno=enabled \
+            -Dfreedreno-kgsl=false \
+            -Dintel=disabled \
+            -Dradeon=disabled \
+            -Damdgpu=disabled \
+            -Dnouveau=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dtegra=disabled \
+            -Detnaviv=disabled \
+            -Dvc4=disabled \
+            -Dcairo-tests=disabled \
+            -Dman-pages=disabled \
+            -Dvalgrind=disabled \
+            -Dtests=false \
+            -Dudev=false
+          ninja -C build
+          ninja -C build install
+          ls -la "$HOME/sysroot/lib/" "$HOME/sysroot/lib/pkgconfig/"
+
+      - name: Clone Mesa (LineageOS 24.0)
+        run: |
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_mesa.git mesa
+          echo "Mesa version: $(cat mesa/VERSION)"
+
+      - name: Build Mesa3D Freedreno + Turnip (Android ARM64)
+        run: |
+          cd mesa
+          export PKG_CONFIG_LIBDIR="$HOME/sysroot/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$HOME/sysroot/lib/pkgconfig"
+          meson setup build \
+            --cross-file "$HOME/android-arm64.ini" \
+            --prefix="$HOME/mesa-install" \
+            -Dbuildtype=release \
+            -Dstrip=true \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=35 \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers=freedreno \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=msm \
+            -Degl=enabled \
+            -Dgles1=enabled \
+            -Dgles2=enabled \
+            -Dopengl=true \
+            -Dgbm=enabled \
+            -Dglx=disabled \
+            -Dllvm=disabled \
+            -Dshared-glapi=enabled \
+            -Dcpp_rtti=false \
+            -Dvalgrind=disabled \
+            -Dlibunwind=disabled \
+            -Dlmsensors=disabled \
+            -Dzstd=disabled \
+            -Dxmlconfig=disabled
+          ninja -C build
+          ninja -C build install
+
+      - name: Package Mesa3D Freedreno artifacts
+        run: |
+          OUT="$GITHUB_WORKSPACE/out-mesa/vendor/lib64"
+          mkdir -p "$OUT/egl" "$OUT/hw"
+          echo "=== Installed Mesa tree ==="
+          find "$HOME/mesa-install" -maxdepth 4 -ls
+
+          # Copy libEGL / libGLESv1_CM / libGLESv2 with _mesa suffix
+          cp -L "$HOME/mesa-install/lib/"libEGL*.so* "$OUT/egl/libEGL_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/egl/libEGL.so "$OUT/egl/libEGL_mesa.so"
+          cp -L "$HOME/mesa-install/lib/"libGLESv1_CM*.so* "$OUT/egl/libGLESv1_CM_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/mapi/es1api/libGLESv1_CM.so "$OUT/egl/libGLESv1_CM_mesa.so"
+          cp -L "$HOME/mesa-install/lib/"libGLESv2*.so* "$OUT/egl/libGLESv2_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/mapi/es2api/libGLESv2.so "$OUT/egl/libGLESv2_mesa.so"
+
+          # Fix SONAMEs for Android loader
+          patchelf --set-soname libEGL_mesa.so "$OUT/egl/libEGL_mesa.so"
+          patchelf --set-soname libGLESv1_CM_mesa.so "$OUT/egl/libGLESv1_CM_mesa.so"
+          patchelf --set-soname libGLESv2_mesa.so "$OUT/egl/libGLESv2_mesa.so"
+
+          # Copy Gallium megadriver, glapi, gbm, vulkan, libdrm
+          for f in "$HOME/mesa-install/lib/"libgallium*.so* "$HOME/mesa-install/lib/"libglapi*.so* "$HOME/mesa-install/lib/"libgbm*.so*; do
+            [ -e "$f" ] && cp -L "$f" "$OUT/"
+          done
+          for f in "$HOME/mesa-install/lib/"libvulkan_freedreno*.so* mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so; do
+            if [ -e "$f" ]; then
+              cp -L "$f" "$OUT/hw/vulkan.freedreno.so"
+              patchelf --set-soname vulkan.freedreno.so "$OUT/hw/vulkan.freedreno.so"
+              break
+            fi
+          done
+          cp -L "$HOME/sysroot/lib/libdrm.so" "$OUT/libdrm_mesa.so" || true
+          cp -L "$HOME/sysroot/lib/libdrm_freedreno.so" "$OUT/libdrm_freedreno.so" || true
+
+          # Normalize libdrm.so.2 -> libdrm.so (Android bionic uses unversioned SONAMEs)
+          for so in $(find "$OUT" -name '*.so*'); do
+            if [ -f "$so" ]; then
+              patchelf --replace-needed libdrm.so.2 libdrm.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libdrm_freedreno.so.1 libdrm_freedreno.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libgbm.so.1 libgbm.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libglapi.so.0 libglapi.so "$so" 2>/dev/null || true
+              echo "=== $so ==="
+              readelf -d "$so" | grep -E 'NEEDED|SONAME' || true
+            fi
+          done
+
+      - name: Upload Mesa3D Freedreno artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase3c-mesa-freedreno-arm64
+          path: out-mesa/
+          retention-days: 14
+
+  drm-hwcomposer-and-minigbm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: registry.freedesktop.org/drm-hwcomposer/drm-hwcomposer/ubuntu/x86_64_aospless:20260805--aec7a6ce7bb38902c70641526f6611e27141784a
+    steps:
+      - name: Inspect aospless_arm64 environment
+        run: |
+          ls -la /aospless_arm64
+          find /aospless_arm64 -maxdepth 3
+          cat /aospless_arm64/Makefile || true
+
+      - name: Clone and build drm_hwcomposer (LineageOS 24.0 / Android 17 ARM64)
+        run: |
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_drm_hwcomposer-upstream.git "$GITHUB_WORKSPACE/drm_hwcomposer"
+          # LineageOS renamed hwc3-drm.{rc,xml} -> hwc3-drm-upstream.{rc,xml}; mirror for meson.build
+          [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.rc" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc"
+          [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.xml" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml"
+          rm -rf /aospless_arm64/src
+          ln -s "$GITHUB_WORKSPACE/drm_hwcomposer" /aospless_arm64/src
+          make -C /aospless_arm64 install STD=gnu++23
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc"
+          cp -r /aospless_arm64/install/* "$GITHUB_WORKSPACE/out-hwc/"
+          echo "=== drm_hwcomposer outputs ==="
+          find "$GITHUB_WORKSPACE/out-hwc" -type f -ls
+          for f in $(find "$GITHUB_WORKSPACE/out-hwc" -type f); do
+            if file "$f" | grep -q ELF; then
+              echo "=== $f ==="
+              readelf -d "$f" | grep -E 'NEEDED|SONAME' || true
+            fi
+          done
+          # Copy real android.hardware.graphics.composer3-V4-ndk.so (264K) for /vendor/lib64
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc/vendor/lib64"
+          cp /aospless_arm64/objs/android.hardware.graphics.composer3-V4-ndk.vendor.so "$GITHUB_WORKSPACE/out-hwc/vendor/lib64/android.hardware.graphics.composer3-V4-ndk.so"
+          # Also copy vendor .rc and .xml from drm_hwcomposer hwc3
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc/etc/init" "$GITHUB_WORKSPACE/out-hwc/etc/vintf/manifest"
+          cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/"*.rc "$GITHUB_WORKSPACE/out-hwc/etc/init/" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/"*.xml "$GITHUB_WORKSPACE/out-hwc/etc/vintf/manifest/" 2>/dev/null || true
+
+      - name: Inspect aospless_arm64 libs/headers for minigbm
+        run: |
+          echo "=== aospless shared libs ==="
+          find /aospless_arm64 -name '*.so' | sort | head -n 80
+          echo "=== aospless pkgconfig ==="
+          find /aospless_arm64 -name '*.pc' | sort
+          echo "=== aospless allocator/mapper headers ==="
+          find /aospless_arm64 -iname '*IMapper*' -o -iname '*Allocator*' -o -iname '*Gralloc*' | head -n 40
+
+      - name: Build minigbm_msm gralloc4 (libminigbm_gralloc + mapper@4.0 + allocator@4.0)
+        run: |
+          set -e
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_minigbm-upstream.git "$GITHUB_WORKSPACE/minigbm"
+          cd "$GITHUB_WORKSPACE/minigbm"
+
+          # Inspect composer3-V4-ndk in aospless
+          ls -lh /aospless_arm64/objs/android.hardware.graphics.composer3-V4-ndk.vendor.so || true
+
+          # Extract exact compile/link flags from aospless pkg-config and toolchain wrappers
+          export PKG_CONFIG_LIBDIR=/aospless_arm64/gen
+          CC=/aospless_arm64/toolchain_wrapper/wrap_clang
+          CXX=/aospless_arm64/toolchain_wrapper/wrap_clang++
+
+          INC_FLAGS=$(pkg-config --cflags base cutils drm hardware hidlbase log sync ui utils aidlcommonsupport)
+          EXTRA_INCS=""
+          for d in \
+            /aospless_arm64/includes/frameworks/native/libs/gralloc/types/include \
+            /aospless_arm64/includes/frameworks/native/libs/arect/include \
+            /aospless_arm64/includes/frameworks/native/libs/nativebase/include \
+            /aospless_arm64/includes/frameworks/native/libs/nativewindow/include \
+            /aospless_arm64/includes/system/core/include \
+            /aospless_arm64/includes/hardware/libhardware/include; do
+            [ -d "$d" ] && EXTRA_INCS="$EXTRA_INCS -I$d"
+          done
+          # Add drm_fourcc.h directory (external/libdrm/include/drm)
+          for h in $(find /aospless_arm64/includes -name 'drm_fourcc.h'); do
+            EXTRA_INCS="$EXTRA_INCS -I$(dirname "$h")"
+          done
+          for h in $(find /aospless_arm64/includes -name 'IMapper.h' -o -name 'IAllocator.h' -o -name 'PlaneLayout.h' -o -name 'types.h' | grep -E 'graphics/(mapper/4\.0|allocator/4\.0|common/1\.2|common/PlaneLayout)'); do
+            root=$(echo "$h" | sed -E 's#/(aidl/)?android/hardware/graphics/.*##')
+            EXTRA_INCS="$EXTRA_INCS -I$root"
+          done
+          EXTRA_INCS=$(echo "$EXTRA_INCS" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          echo "EXTRA_INCS=$EXTRA_INCS"
+
+          # Check if IAllocator@4.0 header exists in /aospless_arm64/includes; if not, generate exact hidl-gen matching IAllocator.h
+          if ! find /aospless_arm64/includes -path '*/graphics/allocator/4.0/IAllocator.h' | grep -q .; then
+            mkdir -p /tmp/hidl_inc/android/hardware/graphics/allocator/4.0
+            cat > /tmp/hidl_inc/android/hardware/graphics/allocator/4.0/IAllocator.h << 'EOF'
+          #pragma once
+          #include <android/hidl/base/1.0/IBase.h>
+          #include <android/hardware/graphics/mapper/4.0/types.h>
+          #include <hidl/HidlSupport.h>
+          #include <hidl/MQDescriptor.h>
+          #include <hidl/Status.h>
+          #include <utils/NativeHandle.h>
+          #include <utils/misc.h>
+          namespace android::hardware::graphics::allocator::V4_0 {
+          struct IAllocator : public ::android::hidl::base::V1_0::IBase {
+              typedef ::android::hardware::details::i_tag _hidl_tag;
+              typedef ::android::hidl::base::V1_0::IBase _hidl_super;
+              typedef ::android::hardware::graphics::mapper::V4_0::Error Error;
+              typedef ::android::hardware::graphics::mapper::V4_0::BufferDescriptor BufferDescriptor;
+              virtual bool isRemote() const override { return false; }
+              using allocate_cb = std::function<void(::android::hardware::graphics::mapper::V4_0::Error error, uint32_t stride, const ::android::hardware::hidl_vec<::android::hardware::hidl_handle>& buffers)>;
+              virtual ::android::hardware::Return<void> allocate(const ::android::hardware::hidl_vec<uint8_t>& descriptor, uint32_t count, allocate_cb _hidl_cb) = 0;
+              using interfaceChain_cb = std::function<void(const ::android::hardware::hidl_vec<::android::hardware::hidl_string>& descriptors)>;
+              ::android::hardware::Return<void> interfaceChain(interfaceChain_cb _hidl_cb) override;
+              ::android::hardware::Return<void> debug(const ::android::hardware::hidl_handle& fd, const ::android::hardware::hidl_vec<::android::hardware::hidl_string>& options) override;
+              using interfaceDescriptor_cb = std::function<void(const ::android::hardware::hidl_string& descriptor)>;
+              ::android::hardware::Return<void> interfaceDescriptor(interfaceDescriptor_cb _hidl_cb) override;
+              using getHashChain_cb = std::function<void(const ::android::hardware::hidl_vec<::android::hardware::hidl_array<uint8_t, 32>>& hashchain)>;
+              ::android::hardware::Return<void> getHashChain(getHashChain_cb _hidl_cb) override;
+              ::android::hardware::Return<void> setHALInstrumentation() override;
+              ::android::hardware::Return<bool> linkToDeath(const ::android::sp<::android::hardware::hidl_death_recipient>& recipient, uint64_t cookie) override;
+              ::android::hardware::Return<void> ping() override;
+              using getDebugInfo_cb = std::function<void(const ::android::hidl::base::V1_0::DebugInfo& info)>;
+              ::android::hardware::Return<void> getDebugInfo(getDebugInfo_cb _hidl_cb) override;
+              ::android::hardware::Return<void> notifySyspropsChanged() override;
+              ::android::hardware::Return<bool> unlinkToDeath(const ::android::sp<::android::hardware::hidl_death_recipient>& recipient) override;
+              static const char* descriptor;
+              ::android::status_t registerAsService(const std::string& serviceName = "default");
+          };
+          }
+          EOF
+            EXTRA_INCS="$EXTRA_INCS -I/tmp/hidl_inc"
+          fi
+
+          # Create dummy SONAME stub libs for the 3 libraries that ALREADY exist in /vendor/lib64 on device
+          mkdir -p /tmp/stubs
+          for lib in android.hardware.graphics.allocator@4.0 android.hardware.graphics.mapper@4.0 libgralloctypes; do
+            soname="${lib}.so"
+            echo 'void __dummy_stub(void) {}' | $CC '[C_ARGS]' '[C_LINK_ARGS]' -x c -fPIC -shared -Wl,-soname,"$soname" -o "/tmp/stubs/$soname" -
+          done
+          # Symlink real aospless .vendor.so as unversioned .so for linking
+          for f in /aospless_arm64/objs/*.vendor.so; do
+            base=$(basename "$f" .vendor.so)
+            ln -sf "$f" "/tmp/stubs/${base}.so"
+          done
+
+          COMMON_FLAGS="-O2 -fPIC -DDRV_MSM -DQCOM_DISABLE_COMPRESSED_NV12 -DANDROID_API_LEVEL=37 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE=1 -Wno-sign-compare -Wno-unused-parameter -I. -Icros_gralloc $INC_FLAGS $EXTRA_INCS"
+          LINK_BASE="-L/tmp/stubs -Wl,--allow-shlib-undefined -Wl,--unresolved-symbols=ignore-all -Wl,--no-as-needed"
+
+          mkdir -p /tmp/gbm_obj "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest"
+
+          # 1. Core C files
+          for csrc in backend_mock.c dma_heap.c drv.c drv_array_helpers.c drv_helpers.c dumb_driver.c msm.c staging.c virtgpu.c virtgpu_cross_domain.c virtgpu_virgl.c; do
+            echo "CC $csrc"
+            $CC '[C_ARGS]' $COMMON_FLAGS -std=c11 -c "$csrc" -o "/tmp/gbm_obj/${csrc}.o"
+          done
+
+          # 2. Common C++ files + Gralloc4Utils
+          for cppsrc in cros_gralloc/cros_gralloc_buffer.cc cros_gralloc/cros_gralloc_driver.cc cros_gralloc/cros_gralloc_helpers.cc cros_gralloc/gralloc4/CrosGralloc4Utils.cc; do
+            echo "CXX $cppsrc"
+            $CXX '[CPP_ARGS]' $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c "$cppsrc" -o "/tmp/gbm_obj/$(basename $cppsrc).o"
+          done
+
+          # Link libminigbm_gralloc_msm.so
+          $CXX '[CPP_LINK_ARGS]' -shared -Wl,-soname,libminigbm_gralloc_msm.so $LINK_BASE \
+            /tmp/gbm_obj/*.o \
+            -l:android.hardware.graphics.mapper@4.0.so -l:libgralloctypes.so -l:libhidlbase.so \
+            -l:libdrm.so -l:libcutils.so -l:libutils.so -l:libbase.so -l:liblog.so -l:libsync.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so"
+          cp "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so" /tmp/stubs/
+
+          # 3. Mapper 4.0 passthrough HAL: android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so
+          $CXX '[CPP_ARGS]' $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4Mapper.cc -o /tmp/gbm_obj/CrosGralloc4Mapper.o
+          $CXX '[CPP_LINK_ARGS]' -shared -Wl,-soname,android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so $LINK_BASE \
+            /tmp/gbm_obj/CrosGralloc4Mapper.o \
+            -l:libminigbm_gralloc_msm.so -l:android.hardware.graphics.mapper@4.0.so -l:libgralloctypes.so -l:libhidlbase.so \
+            -l:libbase.so -l:libcutils.so -l:libutils.so -l:liblog.so -l:libsync.so -l:libdrm.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw/android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so"
+
+          # 4. Allocator 4.0 service: android.hardware.graphics.allocator@4.0-service.minigbm_msm
+          $CXX '[CPP_ARGS]' $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4Allocator.cc -o /tmp/gbm_obj/CrosGralloc4Allocator.o
+          $CXX '[CPP_ARGS]' $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4AllocatorService.cc -o /tmp/gbm_obj/CrosGralloc4AllocatorService.o
+          $CXX '[CPP_LINK_ARGS]' $LINK_BASE \
+            /tmp/gbm_obj/CrosGralloc4Allocator.o /tmp/gbm_obj/CrosGralloc4AllocatorService.o \
+            -l:libminigbm_gralloc_msm.so -l:android.hardware.graphics.allocator@4.0.so -l:android.hardware.graphics.mapper@4.0.so \
+            -l:libgralloctypes.so -l:libhidlbase.so -l:libbase.so -l:libcutils.so -l:libutils.so -l:liblog.so -l:libsync.so -l:libdrm.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw/android.hardware.graphics.allocator@4.0-service.minigbm_msm"
+
+          # Copy rc and xml
+          cp cros_gralloc/gralloc4/android.hardware.graphics.allocator@4.0-service.minigbm_msm.rc "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init/"
+          cp cros_gralloc/gralloc4/android.hardware.graphics.allocator@4.0.xml "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest/"
+          cp cros_gralloc/gralloc4/android.hardware.graphics.mapper@4.0.xml "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest/"
+
+          echo "=== minigbm_msm outputs ==="
+          for f in "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so" \
+                   "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw/android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so" \
+                   "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw/android.hardware.graphics.allocator@4.0-service.minigbm_msm"; do
+            ls -lh "$f"
+            readelf -d "$f" | grep -E 'NEEDED|SONAME'
+          done
+
+      - name: Upload drm_hwcomposer + minigbm artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase3c-hwc-minigbm-arm64
+          path: |
+            out-hwc/
+            out-minigbm/
+          retention-days: 14
