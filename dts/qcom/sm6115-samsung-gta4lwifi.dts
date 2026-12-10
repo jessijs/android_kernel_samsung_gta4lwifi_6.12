@@ -311,8 +311,9 @@
 		};
 
 		pm6125_l8: l8 {
-			regulator-min-microvolt = <400000>;
-			regulator-max-microvolt = <728000>;
+			regulator-min-microvolt = <640000>;
+			regulator-max-microvolt = <640000>;
+			regulator-always-on;
 		};
 
 		pm6125_l9: l9 {
@@ -332,13 +333,17 @@
 		};
 
 		pm6125_l16: l16 {
-			regulator-min-microvolt = <1704000>;
-			regulator-max-microvolt = <1904000>;
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		pm6125_l17: l17 {
-			regulator-min-microvolt = <1152000>;
-			regulator-max-microvolt = <1384000>;
+			regulator-min-microvolt = <1304000>;
+			regulator-max-microvolt = <1304000>;
+			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		pm6125_l18: l18 {
@@ -348,8 +353,9 @@
 		};
 
 		pm6125_l23: l23 {
-			regulator-min-microvolt = <3200000>;
-			regulator-max-microvolt = <3400000>;
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-allow-set-load;
 			regulator-always-on;
 		};
 	};
