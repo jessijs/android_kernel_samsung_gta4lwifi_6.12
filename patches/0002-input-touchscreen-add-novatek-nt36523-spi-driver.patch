@@ -1816,7 +1816,6 @@ index 0000000..1ebcec5
 +#endif
 +	input_sync(ts->input_dev);
 +
-+	msleep(50);
 +	/* release pen event */
 +	release_pen_event();
 +	if (likely(ts->ic_state == NVT_IC_SUSPEND_IN))
@@ -1911,6 +1910,7 @@ index 0000000..1ebcec5
 +{
 +	struct nvt_ts_data *ts_data = container_of(follower, struct nvt_ts_data, panel_follower);
 +
++	cancel_work(&ts_data->suspend_work);
 +	bTouchIsAwake = 0;
 +	queue_work(ts_data->event_wq, &ts_data->resume_work);
 +	return 0;
@@ -2241,7 +2241,7 @@ new file mode 100644
 index 0000000..147ee18
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36523/nt36xxx_fw_update.c
-@@ -0,0 +1,843 @@
+@@ -0,0 +1,845 @@
 +/*
 + * Copyright (C) 2010 - 2018 Novatek, Inc.
 + * Copyright (C) 2021 XiaoMi, Inc.
@@ -2545,10 +2545,12 @@ index 0000000..147ee18
 +	while (1) {
 +		NVT_LOG("filename is %s\n", filename);
 +
-+		ret = firmware_request_nowarn(&fw_entry, filename, &ts->client->dev);
-+		if (ret) {
-+			NVT_ERR("firmware load failed, ret=%d\n", ret);
-+			goto request_fail;
++		if (!fw_entry) {
++			ret = firmware_request_nowarn(&fw_entry, filename, &ts->client->dev);
++			if (ret) {
++				NVT_ERR("firmware load failed, ret=%d\n", ret);
++				goto request_fail;
++			}
 +		}
 +
 +		fw_need_write_size = fw_entry->size;
@@ -3079,7 +3081,7 @@ index 0000000..147ee18
 +		bin_map = NULL;
 +	}
 +
-+	update_firmware_release();
++	/* Keep valid fw_entry cached in RAM for fast screen wake */
 +request_firmware_fail:
 +
 +	return ret;

@@ -2,7 +2,7 @@
 # Phase 1: monolithic (=y) minimal boot, no vendor modules needed.
 
 # --- general ---
-CONFIG_LOCALVERSION="-gta4lwifi"
+CONFIG_LOCALVERSION="-android16-4k-abT500XXS8CXG3-jersi"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_RUST is not set
 CONFIG_DEVTMPFS=y
