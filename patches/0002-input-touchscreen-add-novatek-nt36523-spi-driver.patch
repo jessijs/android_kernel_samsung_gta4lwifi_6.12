@@ -1925,8 +1925,8 @@ index 0000000..1ebcec5
 +}
 +
 +static const struct drm_panel_follower_funcs nvt_panel_follower_funcs = {
-+	.prepared = nvt_panel_prepared,
-+	.unpreparing = nvt_panel_unpreparing,
++	.panel_prepared = nvt_panel_prepared,
++	.panel_unpreparing = nvt_panel_unpreparing,
 +};
 +#endif
 +
