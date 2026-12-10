@@ -1,0 +1,266 @@
+name: Build Phase 3C Graphics Stack (ARM64 Android 17)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 6.12-phase3-display
+    paths:
+      - '.github/workflows/build-gfx-phase3c.yml'
+
+jobs:
+  mesa-freedreno:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build python3-mako python3-yaml python3-ply \
+            bison flex pkg-config glslang-tools spirv-tools \
+            bindgen cbindgen libclang-dev ccache patchelf
+          python3 -m pip install --break-system-packages --upgrade meson || true
+          meson --version
+
+      - name: Locate Android NDK
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)
+          fi
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+          ls -la "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+
+      - name: Create Meson Android ARM64 cross-file
+        run: |
+          mkdir -p "$HOME/sysroot/lib/pkgconfig" "$HOME/sysroot/include"
+          cat > "$HOME/android-arm64.ini" <<EOF
+          [constants]
+          ndk = '${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin'
+
+          [binaries]
+          c = [ndk / 'aarch64-linux-android35-clang', '-Wno-error']
+          cpp = [ndk / 'aarch64-linux-android35-clang++', '-Wno-error']
+          ar = ndk / 'llvm-ar'
+          strip = ndk / 'llvm-strip'
+          pkg-config = 'pkg-config'
+          pkgconfig = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-I${HOME}/sysroot/include']
+          cpp_args = ['-I${HOME}/sysroot/include', '-static-libstdc++']
+          c_link_args = ['-L${HOME}/sysroot/lib', '-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-L${HOME}/sysroot/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384']
+
+          [properties]
+          pkg_config_libdir = '${HOME}/sysroot/lib/pkgconfig'
+          needs_exe_wrapper = true
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+          cat "$HOME/android-arm64.ini"
+
+      - name: Build libdrm for Android ARM64
+        run: |
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_libdrm.git libdrm || \
+            git clone --depth=1 https://github.com/freedesktop/mesa-drm.git libdrm
+          cd libdrm
+          meson setup build \
+            --cross-file "$HOME/android-arm64.ini" \
+            --prefix="$HOME/sysroot" \
+            --libdir=lib \
+            -Dbuildtype=release \
+            -Ddefault_library=shared \
+            -Dfreedreno=enabled \
+            -Dfreedreno-kgsl=false \
+            -Dintel=disabled \
+            -Dradeon=disabled \
+            -Damdgpu=disabled \
+            -Dnouveau=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dtegra=disabled \
+            -Detnaviv=disabled \
+            -Dvc4=disabled \
+            -Dcairo-tests=disabled \
+            -Dman-pages=disabled \
+            -Dvalgrind=disabled \
+            -Dtests=false \
+            -Dudev=false
+          ninja -C build
+          ninja -C build install
+          ls -la "$HOME/sysroot/lib/" "$HOME/sysroot/lib/pkgconfig/"
+
+      - name: Clone Mesa (LineageOS 24.0)
+        run: |
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_mesa.git mesa
+          echo "Mesa version: $(cat mesa/VERSION)"
+
+      - name: Build Mesa3D Freedreno + Turnip (Android ARM64)
+        run: |
+          cd mesa
+          export PKG_CONFIG_LIBDIR="$HOME/sysroot/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$HOME/sysroot/lib/pkgconfig"
+          meson setup build \
+            --cross-file "$HOME/android-arm64.ini" \
+            --prefix="$HOME/mesa-install" \
+            -Dbuildtype=release \
+            -Dstrip=true \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=35 \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers=freedreno \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=msm \
+            -Degl=enabled \
+            -Dgles1=enabled \
+            -Dgles2=enabled \
+            -Dopengl=true \
+            -Dgbm=enabled \
+            -Dglx=disabled \
+            -Dllvm=disabled \
+            -Dshared-glapi=enabled \
+            -Dcpp_rtti=false \
+            -Dvalgrind=disabled \
+            -Dlibunwind=disabled \
+            -Dlmsensors=disabled \
+            -Dzstd=disabled \
+            -Dxmlconfig=disabled
+          ninja -C build
+          ninja -C build install
+
+      - name: Package Mesa3D Freedreno artifacts
+        run: |
+          OUT="$GITHUB_WORKSPACE/out-mesa/vendor/lib64"
+          mkdir -p "$OUT/egl" "$OUT/hw"
+          echo "=== Installed Mesa tree ==="
+          find "$HOME/mesa-install" -maxdepth 4 -ls
+
+          # Copy libEGL / libGLESv1_CM / libGLESv2 with _mesa suffix
+          cp -L "$HOME/mesa-install/lib/"libEGL*.so* "$OUT/egl/libEGL_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/egl/libEGL.so "$OUT/egl/libEGL_mesa.so"
+          cp -L "$HOME/mesa-install/lib/"libGLESv1_CM*.so* "$OUT/egl/libGLESv1_CM_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/mapi/es1api/libGLESv1_CM.so "$OUT/egl/libGLESv1_CM_mesa.so"
+          cp -L "$HOME/mesa-install/lib/"libGLESv2*.so* "$OUT/egl/libGLESv2_mesa.so" 2>/dev/null || \
+            cp -L mesa/build/src/mapi/es2api/libGLESv2.so "$OUT/egl/libGLESv2_mesa.so"
+
+          # Fix SONAMEs for Android loader
+          patchelf --set-soname libEGL_mesa.so "$OUT/egl/libEGL_mesa.so"
+          patchelf --set-soname libGLESv1_CM_mesa.so "$OUT/egl/libGLESv1_CM_mesa.so"
+          patchelf --set-soname libGLESv2_mesa.so "$OUT/egl/libGLESv2_mesa.so"
+
+          # Copy Gallium megadriver, glapi, gbm, vulkan, libdrm
+          for f in "$HOME/mesa-install/lib/"libgallium*.so* "$HOME/mesa-install/lib/"libglapi*.so* "$HOME/mesa-install/lib/"libgbm*.so*; do
+            [ -e "$f" ] && cp -L "$f" "$OUT/"
+          done
+          for f in "$HOME/mesa-install/lib/"libvulkan_freedreno*.so* mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so; do
+            if [ -e "$f" ]; then
+              cp -L "$f" "$OUT/hw/vulkan.freedreno.so"
+              patchelf --set-soname vulkan.freedreno.so "$OUT/hw/vulkan.freedreno.so"
+              break
+            fi
+          done
+          cp -L "$HOME/sysroot/lib/libdrm.so" "$OUT/libdrm_mesa.so" || true
+          cp -L "$HOME/sysroot/lib/libdrm_freedreno.so" "$OUT/libdrm_freedreno.so" || true
+
+          # Normalize libdrm.so.2 -> libdrm.so (Android bionic uses unversioned SONAMEs)
+          for so in $(find "$OUT" -name '*.so*'); do
+            if [ -f "$so" ]; then
+              patchelf --replace-needed libdrm.so.2 libdrm.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libdrm_freedreno.so.1 libdrm_freedreno.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libgbm.so.1 libgbm.so "$so" 2>/dev/null || true
+              patchelf --replace-needed libglapi.so.0 libglapi.so "$so" 2>/dev/null || true
+              echo "=== $so ==="
+              readelf -d "$so" | grep -E 'NEEDED|SONAME' || true
+            fi
+          done
+
+      - name: Upload Mesa3D Freedreno artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase3c-mesa-freedreno-arm64
+          path: out-mesa/
+          retention-days: 14
+
+  drm-hwcomposer-and-minigbm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: registry.freedesktop.org/drm-hwcomposer/drm-hwcomposer/ubuntu/x86_64_aospless:20260805--aec7a6ce7bb38902c70641526f6611e27141784a
+    steps:
+      - name: Inspect aospless_arm64 environment
+        run: |
+          ls -la /aospless_arm64
+          find /aospless_arm64 -maxdepth 3
+          cat /aospless_arm64/Makefile || true
+
+      - name: Clone and build drm_hwcomposer (LineageOS 24.0 / Android 17 ARM64)
+        run: |
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_drm_hwcomposer-upstream.git "$GITHUB_WORKSPACE/drm_hwcomposer"
+          rm -rf /aospless_arm64/src
+          ln -s "$GITHUB_WORKSPACE/drm_hwcomposer" /aospless_arm64/src
+          make -C /aospless_arm64 install STD=gnu++23
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc"
+          cp -r /aospless_arm64/install/* "$GITHUB_WORKSPACE/out-hwc/"
+          echo "=== drm_hwcomposer outputs ==="
+          find "$GITHUB_WORKSPACE/out-hwc" -type f -ls
+          for f in $(find "$GITHUB_WORKSPACE/out-hwc" -type f); do
+            if file "$f" | grep -q ELF; then
+              echo "=== $f ==="
+              readelf -d "$f" | grep -E 'NEEDED|SONAME' || true
+            fi
+          done
+          # Also copy vendor .rc and .xml from drm_hwcomposer hwc3
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc/etc/init" "$GITHUB_WORKSPACE/out-hwc/etc/vintf/manifest"
+          cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/"*.rc "$GITHUB_WORKSPACE/out-hwc/etc/init/" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/"*.xml "$GITHUB_WORKSPACE/out-hwc/etc/vintf/manifest/" 2>/dev/null || true
+
+      - name: Inspect aospless_arm64 libs/headers for minigbm
+        run: |
+          echo "=== aospless shared libs ==="
+          find /aospless_arm64 -name '*.so' | sort | head -n 80
+          echo "=== aospless pkgconfig ==="
+          find /aospless_arm64 -name '*.pc' | sort
+          echo "=== aospless allocator/mapper headers ==="
+          find /aospless_arm64 -iname '*IMapper*' -o -iname '*Allocator*' -o -iname '*Gralloc*' | head -n 40
+
+      - name: Build minigbm_msm (libminigbm_gralloc + mapper5 + allocator AIDL)
+        continue-on-error: true
+        run: |
+          set -e
+          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_minigbm-upstream.git "$GITHUB_WORKSPACE/minigbm"
+          # Fetch AOSP hardware/interfaces headers (IMapper stable-c + allocator AIDL) if not in aospless
+          git clone --depth=1 --branch lineage-24.0 --filter=blob:none --sparse \
+            https://github.com/LineageOS/android_hardware_interfaces.git "$GITHUB_WORKSPACE/hw_if"
+          git -C "$GITHUB_WORKSPACE/hw_if" sparse-checkout set graphics/mapper/stable-c graphics/allocator/aidl
+
+          # Extract exact cross-compiler flags from /aospless_arm64 meson crossfile
+          CROSS=$(find /aospless_arm64 -name '*cross*' -o -name 'meson.ini' | head -n 1)
+          echo "Crossfile: $CROSS"
+          [ -n "$CROSS" ] && cat "$CROSS"
+
+          # Find clang and sysroot inside /aospless_arm64
+          SYSROOT=$(find /aospless_arm64 -maxdepth 3 -type d -name 'sysroot' | head -n 1)
+          echo "SYSROOT=$SYSROOT"
+          OUT_GBM="$GITHUB_WORKSPACE/out-minigbm/vendor"
+          mkdir -p "$OUT_GBM/lib64/hw" "$OUT_GBM/bin/hw" "$OUT_GBM/etc/init" "$OUT_GBM/etc/vintf/manifest"
+          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/aidl/"*.rc "$OUT_GBM/etc/init/" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/aidl/"*.xml "$OUT_GBM/etc/vintf/manifest/" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/mapper_stablec/"*.xml "$OUT_GBM/etc/vintf/manifest/" 2>/dev/null || true
+
+      - name: Upload drm_hwcomposer + minigbm artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase3c-hwc-minigbm-arm64
+          path: |
+            out-hwc/
+            out-minigbm/
+          retention-days: 14
