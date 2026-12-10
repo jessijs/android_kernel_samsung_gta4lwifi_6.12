@@ -50,7 +50,7 @@ jobs:
 
           [built-in options]
           c_args = ['-I${HOME}/sysroot/include']
-          cpp_args = ['-I${HOME}/sysroot/include', '-Wno-c++11-narrowing', '-static-libstdc++']
+          cpp_args = ['-I${HOME}/sysroot/include']
           c_link_args = ['-L${HOME}/sysroot/lib', '-Wl,-z,max-page-size=16384']
           cpp_link_args = ['-L${HOME}/sysroot/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384']
 
@@ -221,6 +221,9 @@ jobs:
               readelf -d "$f" | grep -E 'NEEDED|SONAME' || true
             fi
           done
+          # Copy real android.hardware.graphics.composer3-V4-ndk.so (264K) for /vendor/lib64
+          mkdir -p "$GITHUB_WORKSPACE/out-hwc/vendor/lib64"
+          cp /aospless_arm64/objs/android.hardware.graphics.composer3-V4-ndk.vendor.so "$GITHUB_WORKSPACE/out-hwc/vendor/lib64/android.hardware.graphics.composer3-V4-ndk.so"
           # Also copy vendor .rc and .xml from drm_hwcomposer hwc3
           mkdir -p "$GITHUB_WORKSPACE/out-hwc/etc/init" "$GITHUB_WORKSPACE/out-hwc/etc/vintf/manifest"
           cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/"*.rc "$GITHUB_WORKSPACE/out-hwc/etc/init/" 2>/dev/null || true
@@ -246,10 +249,10 @@ jobs:
 
           # Extract exact compile/link flags from aospless pkg-config and toolchain wrappers
           export PKG_CONFIG_LIBDIR=/aospless_arm64/gen
-          CC=/aospless_arm64/toolchain/wrap_clang
-          CXX=/aospless_arm64/toolchain/wrap_clang++
-          ls -la /aospless_arm64/toolchain/
-          cat /aospless_arm64/toolchain/wrap_clang || true
+          CC=/aospless_arm64/toolchain_wrapper/wrap_clang
+          CXX=/aospless_arm64/toolchain_wrapper/wrap_clang++
+          cat /aospless_arm64/toolchain_wrapper/wrap_clang || true
+          cat /aospless_arm64/toolchain_wrapper/wrapper.sh || true
 
           INC_FLAGS=$(pkg-config --cflags base cutils drm hardware hidlbase log sync ui utils aidlcommonsupport)
           # Add gralloctypes + mapper@4.0 + common@1.2 + graphics/common AIDL include dirs from /aospless_arm64/includes
