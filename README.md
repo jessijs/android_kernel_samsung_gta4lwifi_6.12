@@ -4,7 +4,7 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
-**Status:** 🟩 Phase 1 done (minimal boot, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · 🟩 Phase 3 done (MSM DRM display `/dev/dri/card0`, NT36523 panel `1200x2000@60Hz`, DCS backlight, Adreno 610 `/dev/dri/renderD128`, DMA-BUF heaps, **LineageOS 24 / Android 17 UI rendered live on screen** via Mesa3D 26.2.3 Freedreno `FD610` + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0) · ⬜ Phases 4–9
+**Status:** 🟩 Phase 1 done (minimal boot, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · 🟩 Phase 3 done (MSM DRM display `/dev/dri/card0`, NT36523 panel `1200x2000@60Hz`, DCS backlight, Adreno 610 `/dev/dri/renderD128`, DMA-BUF heaps, **LineageOS 24 / Android 17 UI live on screen** via Mesa3D 26.2.3 Freedreno `FD610` + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0) · 🟩 Phase 4 done (Novatek NT36523 SPI touchscreen, Power / Volume+ / Volume-, smooth linear DCS backlight `scale=linear`, custom kernel `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · ⬜ Phases 5–9
 
 This repository is **not** a full kernel tree. It is an *overlay*:
 
@@ -12,7 +12,7 @@ This repository is **not** a full kernel tree. It is an *overlay*:
 configs/gta4lwifi.fragment      kernel config on top of gki_defconfig
 configs/cmdline-phase1.txt      kernel command line written into boot.img
 dts/qcom/                       device tree for gta4lwifi (on top of upstream sm6115.dtsi)
-patches/                        patches applied to ACK (NT36523 LCE Panda panel)
+patches/                        patches applied to ACK (NT36523 LCE Panda panel + linear backlight + SPI touchscreen)
 probe-init/init.c               tiny static /init used by the phase-1 boot image
 scripts/apply_overlay.sh        copies the overlay into an ACK checkout
 scripts/pack.py                 builds boot.img (header v2, stock layout) and dtbo.img
@@ -39,7 +39,7 @@ Reference for hardware details (read-only): the 4.19 tree
 | 1 | Minimal boot: CPU, clocks, RPM, eMMC, splash framebuffer console, ramoops | 🟩 done (build 7), see [docs/HISTORY.md](docs/HISTORY.md) |
 | 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟩 done (run29): regulators + USB serial shell + Android ramdisk + `/data` + APEX + Zygote + **adb** |
 | 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610, Android graphics | 🟩 done (runs 32–34 + Phase 3C): DPU + DSI0 + NT36523 (`1200x2000@60Hz`), DCS backlight, Adreno 610 (`FD610`, `devfreq` 320–950 MHz) on `/dev/dri/card0` & `renderD128`, DMA-BUF heaps, **LineageOS 24 (Android 17) fully booted to UI on screen** with Mesa3D 26.2.3 Freedreno (GLES 3.2) + Turnip + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0 |
-| 4 | Touch, buttons, vibration | ⬜ not started |
+| 4 | Touch, buttons, backlight polish | 🟩 done (runs 47–49): Novatek NT36523 SPI touchscreen (`spi0`, Reset GPIO 31, IRQ GPIO 80, RAM-cached FW for fast wake via `drm_panel_follower`), Volume+ (`pm6125_gpios` pin 5 `gpio-keys`) + Power/Volume- (PMIC PON), smooth linear DCS backlight (`BACKLIGHT_SCALE_LINEAR`, min clamp 45), custom `CONFIG_LOCALVERSION="-android16-4k-abT500XXS8CXG3-jersi"`, multi-reboot stability (SM-T500 Wi-Fi has no vibration motor) |
 | 5 | Wi-Fi / BT (WCN3950/3990 family, wcn36xx/ath10k-snoc vs. vendor cnss) | ⬜ not started |
 | 6 | Battery, charging, USB-C / PD | ⬜ not started |
 | 7 | Audio (ADSP, LPASS, codec) | ⬜ not started |
