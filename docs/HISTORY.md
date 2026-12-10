@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (kernel: native MSM DRM display, NT36523 panel, DCS backlight, Adreno 610) · ⬜ Phases 4–9
+**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3A/3B (kernel: MSM DRM display, NT36523 panel, DCS backlight, Adreno 610, DMA-BUF heaps) · 🟨 Phase 3C (LineageOS 24 / Android 17 booted on 6.12 + native **adb**; `drm_hwcomposer` HWC3 compiled; Mesa Freedreno + `minigbm_msm` building) · ⬜ Phases 4–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -58,12 +58,13 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 ## 🟩 Phase 3: native display, backlight, Adreno 610 (DONE in kernel)
 
 🟩 Step 3A: Native MSM DRM (DPU `0x60030000` + DSI0 14nm PHY) + Novatek NT36523 LCE Panda panel (`1200x2000@60Hz`, 405 DCS init commands verified against stock `dtbo_backup.img`) + DCS backlight (`512` → `3500` verified visually).
-🟩 Step 3B: Adreno 610 GPU (`5900000.gpu`, `a630_sqe.fw` + `a610_zap.mdt` authenticated by TZ, `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr=17/wptr=17`, `devfreq` 320–950 MHz) + `/dev/dri/card0` & `/dev/dri/renderD128`.
-🟨 Step 3C: Android graphics userspace (`drm_hwcomposer` + `minigbm` + Mesa Freedreno/Turnip or AOSP test base).
+🟩 Step 3B: Adreno 610 GPU (`5900000.gpu`, `a630_sqe.fw` + `a610_zap.mdt` authenticated by TZ, `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr=17/wptr=17`, `devfreq` 320–950 MHz) + `/dev/dri/card0` & `/dev/dri/renderD128` + DMA-BUF heaps (`/dev/dma_heap/{system,system-uncached,reserved}`).
+🟨 Step 3C: Android graphics userspace on LineageOS 24 (Android 17 `userdebug`): 🟩 full OS boot on 6.12 with native `adb` (`cgroups.json`, fstab without ICE, pure-software Keymaster 4.0 shim, native 6.12 BPF without `ro.bpf.kver_override`, 38 APEXes, `netd`, `zygote`, `adbd`); 🟩 `drm_hwcomposer` (HWC3 AIDL) compiled; 🟨 Mesa3D 26.2.3 Freedreno + Turnip and `minigbm_msm` (`gralloc4`) compiling in CI.
 
 | Build (run) | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
 | 18 (32) | ✅ **Native MSM DRM display + NT36523 panel + DCS backlight working on first try** | `dpu hardware revision:0x60030000`, `DSI-1 connected 1200x2000`, `fb0: msmdrmfb`, `/sys/class/backlight/5e94000.dsi.0` (`512` → `3500` visually confirmed), `deferred: (empty)`. `pm6125_l9` (1.8 V) + `pm6125_l18` (1.232 V), TLMM GPIO 81 (reset) + GPIO 71 (`vcc-gpios`). | Enable `&gpu` and drop `chosen/framebuffer@5c000000` so `msm` registers as `/dev/dri/card0`. |
-| 19 (33) | ✅ **Adreno 610 GPU initialized + `/dev/dri/card0` & `renderD128` active** | `bound 5900000.gpu`, `loaded qcom/a630_sqe.fw`, `loaded qcom/a610_zap.mdt`, debugfs `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr: 17 / wptr: 17`, `devfreq` 320–950 MHz (7 OPPs, speed bin 2), `deferred: (empty)`. | Phase 3C (userspace HWC/Mesa) and Phase 4 (touchscreen/buttons/vibration). |
+| 19 (33) | ✅ **Adreno 610 GPU initialized + `/dev/dri/card0` & `renderD128` active** | `bound 5900000.gpu`, `loaded qcom/a630_sqe.fw`, `loaded qcom/a610_zap.mdt`, debugfs `gpu-initialized: 1`, `revision: 610 (6.1.0.0)`, `rptr: 17 / wptr: 17`, `devfreq` 320–950 MHz (7 OPPs, speed bin 2), `deferred: (empty)`. | Enable `CONFIG_DMABUF_HEAPS_SYSTEM=y` and `CONFIG_DMABUF_HEAPS_CMA=y` for Android gralloc/minigbm. |
+| 20 (34) | ✅ **DMA-BUF heaps active + LineageOS 24 (Android 17) booted stably on 6.12 with native `adb`** | `/dev/dma_heap/{system,system-uncached,reserved}` active. Fixed 4 legacy 4.19 ROM blockers: `/vendor/etc/cgroups.json` (`schedtune` optional), `fstab` without ICE + Format Data, 4 KB software Keymaster 4.0 shim (`libskeymaster4device.so` → `libkeymaster4.so`), and removed `ro.bpf.kver_override=5.10.239` in `/product/etc/build.prop` (which caused `netd1shot` `getsockoptTest()` abort). All 38 APEXes, `keystore2`, `netd`, `zygote`, `adbd` running stably (`R9XNA0F4FTL device`, `Permissive`). | Build & deploy `drm_hwcomposer` (HWC3) + `minigbm_msm` (`gralloc4`) + Mesa3D Freedreno/Turnip to render LineageOS 24 UI on screen. |
 
-Next steps: 🟨 Phase 3C (Android graphics userspace: `drm_hwcomposer` + `minigbm` + Mesa Freedreno/Turnip) and ⬜ Phase 4 (touch/buttons/vibration).
+Next steps: 🟨 Finish Phase 3C (deploy `drm_hwcomposer` HWC3 + `minigbm_msm` + Mesa3D Freedreno on LineageOS 24) and ⬜ Phase 4 (touch/buttons/vibration).
