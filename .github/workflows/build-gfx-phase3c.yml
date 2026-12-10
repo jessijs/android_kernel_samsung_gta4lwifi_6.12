@@ -50,7 +50,7 @@ jobs:
 
           [built-in options]
           c_args = ['-I${HOME}/sysroot/include']
-          cpp_args = ['-I${HOME}/sysroot/include', '-static-libstdc++']
+          cpp_args = ['-I${HOME}/sysroot/include', '-Wno-c++11-narrowing', '-static-libstdc++']
           c_link_args = ['-L${HOME}/sysroot/lib', '-Wl,-z,max-page-size=16384']
           cpp_link_args = ['-L${HOME}/sysroot/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384']
 
@@ -235,29 +235,150 @@ jobs:
           echo "=== aospless allocator/mapper headers ==="
           find /aospless_arm64 -iname '*IMapper*' -o -iname '*Allocator*' -o -iname '*Gralloc*' | head -n 40
 
-      - name: Build minigbm_msm (libminigbm_gralloc + mapper5 + allocator AIDL)
-        continue-on-error: true
+      - name: Build minigbm_msm gralloc4 (libminigbm_gralloc + mapper@4.0 + allocator@4.0)
         run: |
           set -e
           git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_minigbm-upstream.git "$GITHUB_WORKSPACE/minigbm"
-          # Fetch AOSP hardware/interfaces headers (IMapper stable-c + allocator AIDL) if not in aospless
-          git clone --depth=1 --branch lineage-24.0 --filter=blob:none --sparse \
-            https://github.com/LineageOS/android_hardware_interfaces.git "$GITHUB_WORKSPACE/hw_if"
-          git -C "$GITHUB_WORKSPACE/hw_if" sparse-checkout set graphics/mapper/stable-c graphics/allocator/aidl
+          cd "$GITHUB_WORKSPACE/minigbm"
 
-          # Extract exact cross-compiler flags from /aospless_arm64 meson crossfile
-          CROSS=$(find /aospless_arm64 -name '*cross*' -o -name 'meson.ini' | head -n 1)
-          echo "Crossfile: $CROSS"
-          [ -n "$CROSS" ] && cat "$CROSS"
+          # Inspect composer3-V4-ndk in aospless
+          ls -lh /aospless_arm64/objs/android.hardware.graphics.composer3-V4-ndk.vendor.so || true
 
-          # Find clang and sysroot inside /aospless_arm64
-          SYSROOT=$(find /aospless_arm64 -maxdepth 3 -type d -name 'sysroot' | head -n 1)
-          echo "SYSROOT=$SYSROOT"
-          OUT_GBM="$GITHUB_WORKSPACE/out-minigbm/vendor"
-          mkdir -p "$OUT_GBM/lib64/hw" "$OUT_GBM/bin/hw" "$OUT_GBM/etc/init" "$OUT_GBM/etc/vintf/manifest"
-          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/aidl/"*.rc "$OUT_GBM/etc/init/" 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/aidl/"*.xml "$OUT_GBM/etc/vintf/manifest/" 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE/minigbm/cros_gralloc/mapper_stablec/"*.xml "$OUT_GBM/etc/vintf/manifest/" 2>/dev/null || true
+          # Extract exact compile/link flags from aospless pkg-config and toolchain wrappers
+          export PKG_CONFIG_LIBDIR=/aospless_arm64/gen
+          CC=/aospless_arm64/toolchain/wrap_clang
+          CXX=/aospless_arm64/toolchain/wrap_clang++
+          ls -la /aospless_arm64/toolchain/
+          cat /aospless_arm64/toolchain/wrap_clang || true
+
+          INC_FLAGS=$(pkg-config --cflags base cutils drm hardware hidlbase log sync ui utils aidlcommonsupport)
+          # Add gralloctypes + mapper@4.0 + common@1.2 + graphics/common AIDL include dirs from /aospless_arm64/includes
+          EXTRA_INCS=""
+          for d in \
+            /aospless_arm64/includes/frameworks/native/libs/gralloc/types/include \
+            /aospless_arm64/includes/frameworks/native/libs/arect/include \
+            /aospless_arm64/includes/frameworks/native/libs/nativebase/include \
+            /aospless_arm64/includes/frameworks/native/libs/nativewindow/include \
+            /aospless_arm64/includes/system/core/include \
+            /aospless_arm64/includes/hardware/libhardware/include; do
+            [ -d "$d" ] && EXTRA_INCS="$EXTRA_INCS -I$d"
+          done
+          for h in $(find /aospless_arm64/includes -name 'IMapper.h' -o -name 'IAllocator.h' -o -name 'PlaneLayout.h' -o -name 'types.h' | grep -E 'graphics/(mapper/4\.0|allocator/4\.0|common/1\.2|common/PlaneLayout)'); do
+            # Walk up to the 'gen' or 'include' root
+            root=$(echo "$h" | sed -E 's#/(android|aidl)/android/hardware/graphics/.*##')
+            EXTRA_INCS="$EXTRA_INCS -I$root"
+          done
+          echo "EXTRA_INCS=$EXTRA_INCS"
+
+          # Check if IAllocator@4.0 header exists in /aospless_arm64/includes; if not, generate exact hidl-gen matching IAllocator.h
+          if ! find /aospless_arm64/includes -path '*/graphics/allocator/4.0/IAllocator.h' | grep -q .; then
+            mkdir -p /tmp/hidl_inc/android/hardware/graphics/allocator/4.0
+            cat > /tmp/hidl_inc/android/hardware/graphics/allocator/4.0/IAllocator.h << 'EOF'
+          #pragma once
+          #include <android/hidl/base/1.0/IBase.h>
+          #include <android/hardware/graphics/mapper/4.0/types.h>
+          #include <hidl/HidlSupport.h>
+          #include <hidl/MQDescriptor.h>
+          #include <hidl/Status.h>
+          #include <utils/NativeHandle.h>
+          #include <utils/misc.h>
+          namespace android::hardware::graphics::allocator::V4_0 {
+          struct IAllocator : public ::android::hidl::base::V1_0::IBase {
+              typedef ::android::hardware::details::i_tag _hidl_tag;
+              typedef ::android::hidl::base::V1_0::IBase _hidl_super;
+              typedef ::android::hardware::graphics::mapper::V4_0::Error Error;
+              typedef ::android::hardware::graphics::mapper::V4_0::BufferDescriptor BufferDescriptor;
+              virtual bool isRemote() const override { return false; }
+              using allocate_cb = std::function<void(::android::hardware::graphics::mapper::V4_0::Error error, uint32_t stride, const ::android::hardware::hidl_vec<::android::hardware::hidl_handle>& buffers)>;
+              virtual ::android::hardware::Return<void> allocate(const ::android::hardware::hidl_vec<uint8_t>& descriptor, uint32_t count, allocate_cb _hidl_cb) = 0;
+              using interfaceChain_cb = std::function<void(const ::android::hardware::hidl_vec<::android::hardware::hidl_string>& descriptors)>;
+              ::android::hardware::Return<void> interfaceChain(interfaceChain_cb _hidl_cb) override;
+              ::android::hardware::Return<void> debug(const ::android::hardware::hidl_handle& fd, const ::android::hardware::hidl_vec<::android::hardware::hidl_string>& options) override;
+              using interfaceDescriptor_cb = std::function<void(const ::android::hardware::hidl_string& descriptor)>;
+              ::android::hardware::Return<void> interfaceDescriptor(interfaceDescriptor_cb _hidl_cb) override;
+              using getHashChain_cb = std::function<void(const ::android::hardware::hidl_vec<::android::hardware::hidl_array<uint8_t, 32>>& hashchain)>;
+              ::android::hardware::Return<void> getHashChain(getHashChain_cb _hidl_cb) override;
+              ::android::hardware::Return<void> setHALInstrumentation() override;
+              ::android::hardware::Return<bool> linkToDeath(const ::android::sp<::android::hardware::hidl_death_recipient>& recipient, uint64_t cookie) override;
+              ::android::hardware::Return<void> ping() override;
+              using getDebugInfo_cb = std::function<void(const ::android::hidl::base::V1_0::DebugInfo& info)>;
+              ::android::hardware::Return<void> getDebugInfo(getDebugInfo_cb _hidl_cb) override;
+              ::android::hardware::Return<void> notifySyspropsChanged() override;
+              ::android::hardware::Return<bool> unlinkToDeath(const ::android::sp<::android::hardware::hidl_death_recipient>& recipient) override;
+              static const char* descriptor;
+              ::android::status_t registerAsService(const std::string& serviceName = "default");
+          };
+          }
+          EOF
+            EXTRA_INCS="$EXTRA_INCS -I/tmp/hidl_inc"
+          fi
+
+          # Create dummy SONAME stub libs for the 3 libraries that ALREADY exist in /vendor/lib64 on device
+          mkdir -p /tmp/stubs
+          for lib in android.hardware.graphics.allocator@4.0 android.hardware.graphics.mapper@4.0 libgralloctypes; do
+            soname="${lib}.so"
+            echo 'void __dummy_stub(void) {}' | $CC -x c -fPIC -shared -Wl,-soname,"$soname" -o "/tmp/stubs/$soname" -
+          done
+          # Symlink real aospless .vendor.so as unversioned .so for linking
+          for f in /aospless_arm64/objs/*.vendor.so; do
+            base=$(basename "$f" .vendor.so)
+            ln -sf "$f" "/tmp/stubs/${base}.so"
+          done
+
+          COMMON_FLAGS="-O2 -fPIC -DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -DANDROID_API_LEVEL=37 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE=1 -Wno-sign-compare -Wno-unused-parameter -I. -Icros_gralloc $INC_FLAGS $EXTRA_INCS"
+          LINK_BASE="-L/tmp/stubs -Wl,--allow-shlib-undefined -Wl,--no-as-needed"
+
+          mkdir -p /tmp/gbm_obj "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest"
+
+          # 1. Core C files
+          for csrc in dma_heap.c drv.c drv_array_helpers.c drv_helpers.c dumb_driver.c msm.c staging.c; do
+            echo "CC $csrc"
+            $CC $COMMON_FLAGS -std=c11 -c "$csrc" -o "/tmp/gbm_obj/${csrc}.o"
+          done
+
+          # 2. Common C++ files + Gralloc4Utils
+          for cppsrc in cros_gralloc/cros_gralloc_buffer.cc cros_gralloc/cros_gralloc_driver.cc cros_gralloc/cros_gralloc_helpers.cc cros_gralloc/gralloc4/CrosGralloc4Utils.cc; do
+            echo "CXX $cppsrc"
+            $CXX $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c "$cppsrc" -o "/tmp/gbm_obj/$(basename $cppsrc).o"
+          done
+
+          # Link libminigbm_gralloc_msm.so
+          $CXX -shared -Wl,-soname,libminigbm_gralloc_msm.so $LINK_BASE \
+            /tmp/gbm_obj/*.o \
+            -l:android.hardware.graphics.mapper@4.0.so -l:libgralloctypes.so -l:libhidlbase.so \
+            -l:libdrm.so -l:libcutils.so -l:libutils.so -l:libbase.so -l:liblog.so -l:libsync.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so"
+          cp "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so" /tmp/stubs/
+
+          # 3. Mapper 4.0 passthrough HAL: android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so
+          $CXX $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4Mapper.cc -o /tmp/gbm_obj/CrosGralloc4Mapper.o
+          $CXX -shared -Wl,-soname,android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so $LINK_BASE \
+            /tmp/gbm_obj/CrosGralloc4Mapper.o \
+            -l:libminigbm_gralloc_msm.so -l:android.hardware.graphics.mapper@4.0.so -l:libgralloctypes.so -l:libhidlbase.so \
+            -l:libbase.so -l:libcutils.so -l:libutils.so -l:liblog.so -l:libsync.so -l:libdrm.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw/android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so"
+
+          # 4. Allocator 4.0 service: android.hardware.graphics.allocator@4.0-service.minigbm_msm
+          $CXX $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4Allocator.cc -o /tmp/gbm_obj/CrosGralloc4Allocator.o
+          $CXX $COMMON_FLAGS -std=c++20 -fno-exceptions -fno-rtti -c cros_gralloc/gralloc4/CrosGralloc4AllocatorService.cc -o /tmp/gbm_obj/CrosGralloc4AllocatorService.o
+          $CXX $LINK_BASE \
+            /tmp/gbm_obj/CrosGralloc4Allocator.o /tmp/gbm_obj/CrosGralloc4AllocatorService.o \
+            -l:libminigbm_gralloc_msm.so -l:android.hardware.graphics.allocator@4.0.so -l:android.hardware.graphics.mapper@4.0.so \
+            -l:libgralloctypes.so -l:libhidlbase.so -l:libbase.so -l:libcutils.so -l:libutils.so -l:liblog.so -l:libsync.so -l:libdrm.so -l:libc++.so -l:libc.so -l:libm.so \
+            -o "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw/android.hardware.graphics.allocator@4.0-service.minigbm_msm"
+
+          # Copy rc and xml
+          cp cros_gralloc/gralloc4/android.hardware.graphics.allocator@4.0-service.minigbm_msm.rc "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init/"
+          cp cros_gralloc/gralloc4/android.hardware.graphics.allocator@4.0.xml "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest/"
+          cp cros_gralloc/gralloc4/android.hardware.graphics.mapper@4.0.xml "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest/"
+
+          echo "=== minigbm_msm outputs ==="
+          for f in "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/libminigbm_gralloc_msm.so" \
+                   "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw/android.hardware.graphics.mapper@4.0-impl.minigbm_msm.so" \
+                   "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw/android.hardware.graphics.allocator@4.0-service.minigbm_msm"; do
+            ls -lh "$f"
+            readelf -d "$f" | grep -E 'NEEDED|SONAME'
+          done
 
       - name: Upload drm_hwcomposer + minigbm artifacts
         uses: actions/upload-artifact@v4
