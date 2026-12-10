@@ -330,7 +330,7 @@ jobs:
             ln -sf "$f" "/tmp/stubs/${base}.so"
           done
 
-          COMMON_FLAGS="-O2 -fPIC -DDRV_MSM -DHAS_DMABUF_SYSTEM_HEAP -DQCOM_DISABLE_COMPRESSED_NV12 -DANDROID_API_LEVEL=37 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE=1 -Wno-sign-compare -Wno-unused-parameter -I. -Icros_gralloc $INC_FLAGS $EXTRA_INCS"
+          COMMON_FLAGS="-O2 -fPIC -DDRV_MSM -DQCOM_DISABLE_COMPRESSED_NV12 -DANDROID_API_LEVEL=37 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE=1 -Wno-sign-compare -Wno-unused-parameter -I. -Icros_gralloc $INC_FLAGS $EXTRA_INCS"
           LINK_BASE="-L/tmp/stubs -Wl,--allow-shlib-undefined -Wl,--no-as-needed"
 
           mkdir -p /tmp/gbm_obj "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest"
