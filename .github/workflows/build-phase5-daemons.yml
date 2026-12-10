@@ -2,6 +2,9 @@ name: Build Phase 5 Userspace Daemons (rmtfs + qrtr-lookup)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase5-daemons.yml" ]
 
 jobs:
   build:
