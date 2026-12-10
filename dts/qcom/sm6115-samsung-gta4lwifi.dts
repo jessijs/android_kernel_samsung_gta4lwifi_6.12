@@ -42,6 +42,22 @@
 		ranges;
 	};
 
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_vol_up_default>;
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&pm6125_gpios 5 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			wakeup-source;
+			linux,can-disable;
+		};
+	};
+
 	reserved-memory {
 		/* stock: Samsung debug/log carve-outs, keep them untouched */
 		ss_plog@71100000 {
@@ -191,6 +207,30 @@
 		drive-strength = <2>;
 		bias-disable;
 	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio31";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio80";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm6125_gpios {
+	key_vol_up_default: key-vol-up-state {
+		pins = "gpio5";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <0>;
+	};
 };
 
 /*
@@ -330,4 +370,37 @@
  */
 &gpu {
 	status = "okay";
+};
+
+/*
+ * Phase 4: Novatek NT36523 SPI touchscreen on QUPv3 SE0 (spi0 @ 4a80000).
+ * Uses SE DMA/FIFO (without GPI DMA) and loads novatek_ts_fw_lce_panda.bin
+ * from /vendor/firmware/ via drm_panel_follower + delayed boot retry.
+ */
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&spi0 {
+	status = "okay";
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+
+	touchscreen@0 {
+		compatible = "novatek,NVT-ts-spi";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+
+		reset-gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <80 IRQ_TYPE_EDGE_RISING>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_reset_active &ts_int_active>;
+
+		novatek,swrst-n8-addr = <0x3f0fe>;
+		novatek,spi-rd-fast-addr = <0x3f310>;
+		firmware-name = "novatek_ts_fw_lce_panda.bin";
+		panel = <&panel>;
+	};
 };
