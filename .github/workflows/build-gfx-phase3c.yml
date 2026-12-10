@@ -336,7 +336,7 @@ jobs:
           mkdir -p /tmp/gbm_obj "$GITHUB_WORKSPACE/out-minigbm/vendor/lib64/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/bin/hw" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/init" "$GITHUB_WORKSPACE/out-minigbm/vendor/etc/vintf/manifest"
 
           # 1. Core C files
-          for csrc in dma_heap.c drv.c drv_array_helpers.c drv_helpers.c dumb_driver.c msm.c staging.c; do
+          for csrc in backend_mock.c dma_heap.c drv.c drv_array_helpers.c drv_helpers.c dumb_driver.c msm.c staging.c virtgpu.c virtgpu_cross_domain.c virtgpu_virgl.c; do
             echo "CC $csrc"
             $CC '[C_ARGS]' $COMMON_FLAGS -std=c11 -c "$csrc" -o "/tmp/gbm_obj/${csrc}.o"
           done
