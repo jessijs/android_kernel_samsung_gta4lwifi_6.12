@@ -1,21 +1,23 @@
-From 5f000dd171128069e8d209ee33eed2c18106de09 Mon Sep 17 00:00:00 2001
+From 8857e7e3217279f580e4dd1db85f270cddb93a6f Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Thu, 10 Dec 2026 15:06:54 -0300
-Subject: [PATCH] drm/panel: novatek-nt36523: clamp min brightness, restore LPM
- on error, avoid DCS read
+Date: Thu, 10 Dec 2026 17:26:05 -0300
+Subject: [PATCH] drm/panel: novatek-nt36523: clamp min brightness, restore
+ LPM, use linear scale
 
 - Clamp non-zero brightness to minimum 45 matching stock SM-T500 LCE Panda panel
 - Always restore MIPI_DSI_MODE_LPM even if brightness DCS write fails
 - Return cached brightness in get_brightness to avoid video-mode DCS read stalls
+- Report BACKLIGHT_SCALE_LINEAR so Android drm_hwcomposer does not stack HlgOetf
+  on top of DisplayPowerController perceptual slider curve
 ---
- drivers/gpu/drm/panel/panel-novatek-nt36523.c | 20 +++++--------------
- 1 file changed, 5 insertions(+), 15 deletions(-)
+ drivers/gpu/drm/panel/panel-novatek-nt36523.c | 22 +++++--------------
+ 1 file changed, 6 insertions(+), 16 deletions(-)
 
 diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36523.c b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
-index 15efbbd..43d6bbb 100644
+index ae2b986..96d46f5 100644
 --- a/drivers/gpu/drm/panel/panel-novatek-nt36523.c
 +++ b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
-@@ -7,32 +7,22 @@ static int nt36523_bl_update_status(struct backlight_device *bl)
+@@ -1631,32 +1631,22 @@ static int nt36523_bl_update_status(struct backlight_device *bl)
  	u16 brightness = backlight_get_brightness(bl);
  	int ret;
  
@@ -53,6 +55,15 @@ index 15efbbd..43d6bbb 100644
  }
  
  static const struct backlight_ops nt36523_bl_ops = {
+@@ -1671,7 +1661,7 @@ static struct backlight_device *nt36523_create_backlight(struct mipi_dsi_device
+ 		.type = BACKLIGHT_RAW,
+ 		.brightness = 512,
+ 		.max_brightness = 4095,
+-		.scale = BACKLIGHT_SCALE_NON_LINEAR,
++		.scale = BACKLIGHT_SCALE_LINEAR,
+ 	};
+ 
+ 	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
 -- 
 2.53.0
 
