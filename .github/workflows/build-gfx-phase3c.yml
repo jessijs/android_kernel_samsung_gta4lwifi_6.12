@@ -68,8 +68,8 @@ jobs:
 
       - name: Build libdrm for Android ARM64
         run: |
-          git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_libdrm.git libdrm || \
-            git clone --depth=1 https://github.com/freedesktop/mesa-drm.git libdrm
+          curl -fSL https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz -o libdrm.tar.xz
+          mkdir -p libdrm && tar -xf libdrm.tar.xz --strip-components=1 -C libdrm
           cd libdrm
           meson setup build \
             --cross-file "$HOME/android-arm64.ini" \
@@ -205,6 +205,9 @@ jobs:
       - name: Clone and build drm_hwcomposer (LineageOS 24.0 / Android 17 ARM64)
         run: |
           git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_drm_hwcomposer-upstream.git "$GITHUB_WORKSPACE/drm_hwcomposer"
+          # LineageOS renamed hwc3-drm.{rc,xml} -> hwc3-drm-upstream.{rc,xml}; mirror for meson.build
+          [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.rc" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc"
+          [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.xml" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml"
           rm -rf /aospless_arm64/src
           ln -s "$GITHUB_WORKSPACE/drm_hwcomposer" /aospless_arm64/src
           make -C /aospless_arm64 install STD=gnu++23
