@@ -2,15 +2,9 @@ name: Build Phase 3C Graphics Stack (ARM64 Android 17)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - 6.12-phase3-display
-    paths:
-      - '.github/workflows/build-gfx-phase3c.yml'
 
 jobs:
   mesa-freedreno:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
