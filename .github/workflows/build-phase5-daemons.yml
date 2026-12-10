@@ -33,7 +33,7 @@ jobs:
 
           # 2. Build static qrtr-lookup
           aarch64-linux-gnu-gcc -O2 -Wall -static -Iinclude -Ilib \
-            src/lookup.c src/util.c out/libqrtr.a -o ../../dist/qrtr-lookup
+            src/lookup.c out/libqrtr.a -o ../../dist/qrtr-lookup
           aarch64-linux-gnu-strip ../../dist/qrtr-lookup
 
           # 3. Build static rmtfs for Android (/dev/qcom_rmtfs_mem1 + /dev/block/bootdevice/by-name)
