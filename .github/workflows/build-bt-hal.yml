@@ -1,0 +1,63 @@
+name: Build Phase 5B Bluetooth AIDL HAL (bt-hal-612)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths:
+      - ".github/workflows/build-bt-hal.yml"
+      - "tools/bt_hal/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      AOSP_REF: main
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate NDK and aidl
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          AIDL="$(ls -d "$ANDROID_HOME"/build-tools/*/aidl | sort -V | tail -1)"
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "AIDL=$AIDL" >> "$GITHUB_ENV"
+          echo "NDK: $NDK"; cat "$NDK/source.properties" | grep Revision
+          echo "aidl: $AIDL"; "$AIDL" --version || true
+
+      - name: Fetch frozen AIDL android.hardware.bluetooth v1 from AOSP
+        run: |
+          mkdir -p aidl_src
+          curl -fsSL "https://android.googlesource.com/platform/hardware/interfaces/+archive/refs/heads/${AOSP_REF}/bluetooth/aidl/aidl_api/android.hardware.bluetooth/1.tar.gz" \
+            | tar -xz -C aidl_src
+          find aidl_src -type f | sort
+          cat aidl_src/.hash
+
+      - name: Generate NDK stubs
+        run: |
+          HASH="$(tail -1 aidl_src/.hash)"
+          mkdir -p gen/include gen/src
+          for f in $(find aidl_src -name '*.aidl'); do
+            "$AIDL" --lang=ndk --structured --version 1 --hash "$HASH" \
+              -I aidl_src -h gen/include -o gen/src "$f"
+          done
+          find gen -type f | sort
+
+      - name: Build bt-hal-612 (arm64, API 35)
+        run: |
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang++"
+          mkdir -p dist
+          "$CXX" -std=c++17 -O2 -Wall -Igen/include \
+            tools/bt_hal/bt_hal_612.cpp $(find gen/src -name '*.cpp') \
+            -static-libstdc++ -lbinder_ndk -llog -ldl \
+            -o dist/bt-hal-612
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" dist/bt-hal-612
+          file dist/bt-hal-612
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d dist/bt-hal-612 | grep NEEDED
+          ls -lh dist/; sha256sum dist/*
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-bt-hal-612
+          path: dist/bt-hal-612
