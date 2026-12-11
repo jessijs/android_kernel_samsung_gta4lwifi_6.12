@@ -1,4 +1,4 @@
-name: Build Phase 5 Userspace Daemons (rmtfs + qrtr-lookup)
+name: Build Phase 5 Userspace Daemons (rmtfs + qrtr-lookup + hci_probe)
 
 on:
   workflow_dispatch:
@@ -10,6 +10,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+
       - name: Install ARM64 cross-compiler
         run: |
           sudo apt-get update -qq
@@ -47,7 +49,12 @@ jobs:
           aarch64-linux-gnu-strip ../../dist/rmtfs
 
           cd ../..
-          file dist/rmtfs dist/qrtr-lookup
+
+      - name: Build static hci_probe (Bluetooth HCI_CHANNEL_USER test)
+        run: |
+          aarch64-linux-gnu-gcc -O2 -Wall -static tools/hci_probe/hci_probe.c -o dist/hci_probe
+          aarch64-linux-gnu-strip dist/hci_probe
+          file dist/*
           ls -lh dist/
           sha256sum dist/*
 
@@ -58,3 +65,4 @@ jobs:
           path: |
             dist/rmtfs
             dist/qrtr-lookup
+            dist/hci_probe
