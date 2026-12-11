@@ -237,6 +237,19 @@ T sym(void* h, const char* name) {
 
 }  // namespace
 
+#ifdef NEED_VINTF_SHIM
+// The NDK libbinder_ndk stub does not export AIBinder_markVintfStability (used by
+// the @VintfStability stubs): forward to the device's real libbinder_ndk.so.
+extern "C" void AIBinder_markVintfStability(AIBinder* binder) {
+    static auto real = reinterpret_cast<void (*)(AIBinder*)>(
+        dlsym(dlopen("libbinder_ndk.so", RTLD_NOW), "AIBinder_markVintfStability"));
+    if (real && real != &AIBinder_markVintfStability)
+        real(binder);
+    else
+        LOGE("AIBinder_markVintfStability not found");
+}
+#endif
+
 int main() {
     void* h = dlopen("libbinder_ndk.so", RTLD_NOW);
     if (!h) {
