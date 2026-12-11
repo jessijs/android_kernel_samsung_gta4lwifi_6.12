@@ -34,6 +34,7 @@
 
 	aliases {
 		mmc0 = &sdhc_1;
+		serial1 = &uart3;
 	};
 
 	chosen {
@@ -221,6 +222,66 @@
 		drive-strength = <2>;
 		bias-disable;
 	};
+
+	uart3_default: uart3-default-state {
+		cts-pins {
+			pins = "gpio8";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio9";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		tx-pins {
+			pins = "gpio10";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio11";
+			function = "qup3";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+	};
+
+	uart3_sleep: uart3-sleep-state {
+		cts-pins {
+			pins = "gpio8";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+
+		rts-pins {
+			pins = "gpio9";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio10";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio11";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-bus-hold;
+		};
+	};
 };
 
 &pm6125_gpios {
@@ -249,6 +310,12 @@
 			regulator-always-on;
 		};
 
+		pm6125_l8: l8 {
+			regulator-min-microvolt = <640000>;
+			regulator-max-microvolt = <640000>;
+			regulator-always-on;
+		};
+
 		pm6125_l9: l9 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <2000000>;
@@ -265,10 +332,31 @@
 			regulator-max-microvolt = <3104000>;
 		};
 
+		pm6125_l16: l16 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+			regulator-always-on;
+		};
+
+		pm6125_l17: l17 {
+			regulator-min-microvolt = <1304000>;
+			regulator-max-microvolt = <1304000>;
+			regulator-allow-set-load;
+			regulator-always-on;
+		};
+
 		pm6125_l18: l18 {
 			/* 1.232 V for DSI0 PHY/ctrl VDDA */
 			regulator-min-microvolt = <1232000>;
 			regulator-max-microvolt = <1232000>;
+		};
+
+		pm6125_l23: l23 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-allow-set-load;
+			regulator-always-on;
 		};
 	};
 };
@@ -402,5 +490,40 @@
 		novatek,spi-rd-fast-addr = <0x3f310>;
 		firmware-name = "novatek_ts_fw_lce_panda.bin";
 		panel = <&panel>;
+	};
+};
+
+/*
+ * Phase 5: Wi-Fi (WCN3990 ath10k_snoc + MPSS PAS) and Bluetooth (uart3 hci_qca).
+ */
+&remoteproc_mpss {
+	firmware-name = "modem.mdt";
+	status = "okay";
+};
+
+&wifi {
+	vdd-0.8-cx-mx-supply = <&pm6125_l8>;
+	vdd-1.8-xo-supply = <&pm6125_l16>;
+	vdd-1.3-rfa-supply = <&pm6125_l17>;
+	vdd-3.3-ch0-supply = <&pm6125_l23>;
+	status = "okay";
+};
+
+&uart3 {
+	interrupts-extended = <&intc GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 11 IRQ_TYPE_LEVEL_HIGH>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&uart3_default>;
+	pinctrl-1 = <&uart3_sleep>;
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		vddio-supply = <&pm6125_l9>;
+		vddxo-supply = <&pm6125_l16>;
+		vddrf-supply = <&pm6125_l17>;
+		vddch0-supply = <&pm6125_l23>;
+		swctrl-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
+		max-speed = <3200000>;
 	};
 };

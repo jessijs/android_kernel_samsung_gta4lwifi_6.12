@@ -1,7 +1,7 @@
-# Kernel 6.12 SM-T500: onde parei (10/12/2026, 17h55 BRT)
+# Kernel 6.12 SM-T500: onde parei (10/12/2026, 22h20 BRT)
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
-Branch atual: `6.12-phase4-input` (Fase 4 100% CONCLUÍDA — pronta para merge em `main`!)
+Branch atual: `6.12-phase5-wifi-bt` (commit `0f5c5c3`, Fase 4 já mergeada em `main` no PR #5 `106ddbd`)
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
 ## Status
@@ -21,11 +21,27 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
   - 🟩 **Botões físicos 100%:** Power, Volume- (PMIC PON) e Volume+ (`gpio-keys` em `pm6125_gpios` pino 5). *(O SM-T500 Wi-Fi não possui motor de vibração.)*
   - 🟩 **Brilho DCS suave e linear:** `BACKLIGHT_SCALE_LINEAR` (`scale=linear`, clamp mínimo `45`, `vendor.hwc.drm.min_display_brightness=0.012`), regulando suavemente de `50` a `4095` sem pisca-pisca e sem apagar.
   - 🟩 **Estabilidade & desempenho base:** kernel renomeado para `6.12.97-android16-4k-abT500XXS8CXG3-jersi+`, 2º boot consecutivo estável (`z_softkm_clean.rc` reiniciando `keystore2`), CPU 94% livre (desativados loops de `adsprpcd`/`sscrpcd`/`cdsprpcd` das Fases 7/8), `supports_background_blur=0` + `latch_unsignaled=1`, `adb` nativo ativo.
-- ⬜ Fases 5 a 9 (Wi-Fi/BT, bateria/carregamento/USB-C, áudio, câmeras/sensores [acelerômetro/rotação], tuning fino/ZRAM/empacotamento).
+- 🟩 Fase 5 CONCLUÍDA em 11/12 (Wi-Fi / Bluetooth WCN3950/3990 — branch `6.12-phase5-wifi-bt`, run `48674137208`):
+  - 🟩 **Passo 5A — Wi-Fi 100% CONCLUÍDO e AUTOMÁTICO EM TODO BOOT (2.4 GHz e 5 GHz, 802.11ac, 433 Mbps)!**
+    - `boot_los24_612_p5_v4.img` gravado e verificado (SHA-256 `dba18fbb...3972`) com `CONFIG_QCOM_Q6V5_PAS=y`, `CONFIG_QCOM_RMTFS_MEM=y`, `CONFIG_ATH10K_SNOC=y`, `CONFIG_POWER_SEQUENCING=y`, `CONFIG_BT_HCIUART_QCA=y` e `l8=640 mV`, `l16=1800 mV`, `l17=1304 mV`, `l23=3312 mV` `always-on`.
+    - Firmwares + `rmtfs`/`qrtr-lookup` estáticos instalados em `/data/vendor/firmware_612/` (`firmware_class.path=/data/vendor/firmware_612`).
+    - Automação aplicada em `/vendor` (backups em `C:\k612\lineage24\rc_baks\`, 0 inodes gastos): `vendor.qrtr-ns` e `cnss-daemon` desativados em `init.qcom.rc`, `vendor.qti.rmt_storage.rc` rodando `/data/vendor/firmware_612/rmtfs -P -s` (`class late_start`) e `/dev/wlan` criado em todo boot no `z_softkm_clean.sh`.
+    - **Validado após reboot frio:** tablet conecta **sozinho** na rede Wi-Fi 5 GHz (`IS_VALIDATED`, 433 Mbps, `curl https://google.com` 200 OK, Atualizador LineageOS ok)!
+  - 🟩 **Passo 5B — Bluetooth CONCLUÍDO (fone DAPON H02D pareado e conectado):**
+    - `/sys/class/bluetooth/hci0` + `rfkill0` já subiram no kernel (`uart3`, `qcom,wcn3990-bt`).
+    - 🟩 `hci_probe` (commit `5274f81`): `HCI_CHANNEL_USER` ok, `qca/crbtfw21.tlv` + `crnv21.bin` carregados, BT 5.1, MAC real de `/efs/bluetooth/bt_addr` gravado via vendor `0xFC14` (NVM traz MAC falso).
+    - 🟩 **HAL AIDL próprio `bt-hal-612` instalado (11/12, CI `48878683741`):** Bluetooth LIGADO nas Configurações com o MAC real, ciclo desliga/liga ok. Binário em `/data/vendor/firmware_612/bt-hal-612`; `.rc` do BT e `manifest.xml` editados in-place (0 inodes, via mapeamento dm rw temporário do `vendor`; backups em `C:\k612\lineage24\rc_baks\bt_5b\`). Falta testar pareamento.
+    - (histórico) Faltava o HAL AIDL padrão (`android.hardware.bluetooth.IBluetoothHci/default`; o Android 17 tenta AIDL antes do HIDL 1.0). Texto anterior: falta testar o rádio `hci0` (`HCI_CHANNEL_USER` carregando `qca/crbtfw21.tlv` + `crnv21.bin`) e compilar/instalar HAL Bluetooth mainline `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`, já no `/vendor/etc/vintf/manifest.xml`).
+- ⬜ Fases 6 a 9 (bateria/carregamento/USB-C, áudio, câmeras/sensores [acelerômetro/rotação], tuning fino/ZRAM/empacotamento).
 
 ## Próximo passo
-1. Fazer merge do PR da **Fase 4** (`6.12-phase4-input` → `main`).
-2. Iniciar a **Fase 5** em nova branch (`6.12-phase5-wifi-bt`): habilitar **Wi-Fi e Bluetooth** (WCN3950/3990, `ath10k_snoc` / `btqca` / remoteproc WCSS com `wlanmdsp.mbn` + `bdwlan.bin` já presentes em `/vendor/firmware/`, e reativar BT HAL a partir do backup em `C:\k612\lineage24\rc_baks\`).
+1. Testar `hci0` (Bluetooth) com um pequeno `hci_probe` no `build-phase5-daemons.yml` e compilar/instalar o HAL `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`) para o Bluetooth funcionar nas Configurações do LineageOS 24.
+2. Commitar documentação, abrir e fazer merge do PR da Fase 5 (`6.12-phase5-wifi-bt` → `main`), depois avançar para Fase 6 (Bateria/Carregamento).
+
+## Pontos de atenção novos
+- **`adb root` está ativo** nas Opções do desenvolvedor do LineageOS: dá para gravar `boot.img` direto em `/dev/block/bootdevice/by-name/boot` sem ir ao Recovery!
+- **`/vendor` tem apenas 15 inodes livres** (`df -i`): NÃO criar arquivos extras no `/vendor`, usar `/data/vendor/firmware_612/` e editar arquivos `.rc` in-place.
+- **Navegador Jelly (WebView):** sites não abriram no Jelly por erro de `ashmem` no sandbox do Chromium + loop `AudioManager: listAudioPorts failed` (Fase 7); a rede Wi-Fi em si está 100% ok (`curl https://google.com` 200 OK). Investigar `CONFIG_MEMFD_ASHMEM_SHIM` / áudio depois.
 
 ## Pontos de atenção
 - `ramoops@71300000` usa `ecc-size = <16>` e `mem-type = <0>` (write-combine, evitando Alignment Fault em `/dev/pmsg0`). O `probe-init` copia `/sys/fs/pstore/*` para `cache:/k612/pstore_*.log` a cada boot 6.12.

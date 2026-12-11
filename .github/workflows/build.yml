@@ -105,9 +105,16 @@ jobs:
         env:
           BB_VER: "1.36.1"
         run: |
-          curl -fsSL "https://busybox.net/downloads/busybox-${BB_VER}.tar.bz2" -o bb.tar.bz2
-          tar xjf bb.tar.bz2
-          cd "busybox-${BB_VER}"
+          curl -fsSL --connect-timeout 15 --max-time 60 "https://busybox.net/downloads/busybox-${BB_VER}.tar.bz2" -o bb.tar.bz2 \
+            || curl -fsSL --connect-timeout 15 --max-time 60 "https://sources.buildroot.net/busybox/busybox-${BB_VER}.tar.bz2" -o bb.tar.bz2 \
+            || curl -fsSL --connect-timeout 15 --max-time 60 "https://github.com/mirror/busybox/archive/refs/tags/1_36_1.tar.gz" -o bb.tar.gz
+          if [ -f bb.tar.bz2 ]; then
+            tar xjf bb.tar.bz2
+            cd "busybox-${BB_VER}"
+          else
+            tar xzf bb.tar.gz
+            cd "busybox-1_36_1"
+          fi
           make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
           # applets keep working after Android frees the ramdisk (/bin links gone)
