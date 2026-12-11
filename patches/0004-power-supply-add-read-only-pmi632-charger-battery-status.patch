@@ -1,6 +1,6 @@
-From 007a6d454d6bdca609c50ca5e2d3cb822ced9f6e Mon Sep 17 00:00:00 2001
+From bc4a8eb91be71d4cbd230fe45f94bdff8b15fb7c Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 19:14:33 -0300
+Date: Fri, 11 Dec 2026 19:41:45 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -20,8 +20,8 @@ driver exists.
 ---
  drivers/power/supply/Kconfig           |  11 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 438 +++++++++++++++++++++++++
- 3 files changed, 450 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 452 +++++++++++++++++++++++++
+ 3 files changed, 464 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -59,10 +59,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..4aaae17
+index 0000000..985006c
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,452 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -222,12 +222,15 @@ index 0000000..4aaae17
 +
 +static int pmi632_vbat_uv(struct pmi632_chg *chg, int *uv)
 +{
++	/* returns the IIO value type (IIO_VAL_INT = 1) on success */
 +	int rc = iio_read_channel_processed(chg->vbat, uv);
 +
++	if (rc < 0)
++		return rc;
 +	/* ADC5 reports uV; accept mV too, just in case */
-+	if (!rc && *uv > 0 && *uv < 10000)
++	if (*uv > 0 && *uv < 10000)
 +		*uv *= 1000;
-+	return rc;
++	return 0;
 +}
 +
 +static int pmi632_capacity(struct pmi632_chg *chg)
@@ -261,6 +264,8 @@ index 0000000..4aaae17
 +	POWER_SUPPLY_PROP_ONLINE,
 +	POWER_SUPPLY_PROP_USB_TYPE,
 +	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CURRENT_MAX,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 +	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 +	POWER_SUPPLY_PROP_MANUFACTURER,
 +	POWER_SUPPLY_PROP_MODEL_NAME,
@@ -291,13 +296,22 @@ index 0000000..4aaae17
 +			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
 +		return 0;
 +	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		val->intval = 0;
++		if (!pmi632_usb_online(chg))
++			return 0;
 +		rc = pmi632_read(chg, ICL_STATUS, &stat);
 +		if (rc)
 +			return rc;
 +		val->intval = stat * STEP_50MA;
 +		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++		/* no HVDCP: plain 5 V USB input */
++		val->intval = pmi632_usb_online(chg) ? 5000000 : 0;
++		return 0;
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-+		return iio_read_channel_processed(chg->usbin_v, &val->intval);
++		rc = iio_read_channel_processed(chg->usbin_v, &val->intval);
++		return rc < 0 ? rc : 0;
 +	case POWER_SUPPLY_PROP_MANUFACTURER:
 +		val->strval = "Qualcomm";
 +		return 0;
