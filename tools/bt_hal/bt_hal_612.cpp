@@ -141,7 +141,7 @@ class BluetoothHci : public BnBluetoothHci {
             {
                 std::lock_guard<std::mutex> lk(mLock);
                 if (pipe2(mStop, O_CLOEXEC) != 0) {
-                    close(fd);
+                    ::close(fd);
                     cb->initializationComplete(Status::HARDWARE_INITIALIZATION_ERROR);
                     return;
                 }
