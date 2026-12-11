@@ -49,23 +49,21 @@ jobs:
           SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
           CXX="$BIN/aarch64-linux-android35-clang++"
           EXTRA=""
-          # Fallback header (searched after the sysroot) for @VintfStability stubs.
-          mkdir -p gen/shim/android
-          cat > gen/shim/android/binder_stability.h <<'EOF'
-          #pragma once
-          #include <android/binder_ibinder.h>
-          #include <sys/cdefs.h>
-          __BEGIN_DECLS
-          void AIBinder_markVintfStability(AIBinder* binder);
-          __END_DECLS
-          EOF
-          ls "$SYSROOT/usr/include/android/" | grep binder_ || true
+          echo "NDK binder headers:"; ls "$SYSROOT/usr/include/android/" | grep binder_ || echo none
+          echo "NDK libbinder_ndk stub:"; ls -l "$SYSROOT/usr/lib/aarch64-linux-android/35/libbinder_ndk.so" || true
+          # libbinder_ndk headers (ndk + C++ utils + platform) from AOSP, to match the stubs.
+          mkdir -p gen/binder_inc
+          for d in include_ndk include_cpp include_platform; do
+            curl -fsSL "https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/${AOSP_REF}/libs/binder/ndk/${d}.tar.gz" \
+              | tar -xz -C gen/binder_inc
+          done
+          ls gen/binder_inc/android
           if ! "$BIN/llvm-nm" -D "$SYSROOT/usr/lib/aarch64-linux-android/35/libbinder_ndk.so" | grep -q AIBinder_markVintfStability; then
             echo "NDK stub lacks AIBinder_markVintfStability: using dlsym shim"
             EXTRA="-DNEED_VINTF_SHIM"
           fi
           mkdir -p dist
-          "$CXX" -std=c++17 -O2 -Wall $EXTRA -Igen/include -idirafter gen/shim \
+          "$CXX" -std=c++17 -O2 -Wall $EXTRA -Igen/binder_inc -Igen/include \
             tools/bt_hal/bt_hal_612.cpp $(find gen/src -name '*.cpp') \
             -static-libstdc++ -lbinder_ndk -llog -ldl \
             -o dist/bt-hal-612
