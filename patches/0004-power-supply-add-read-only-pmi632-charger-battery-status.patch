@@ -1,0 +1,506 @@
+From 007a6d454d6bdca609c50ca5e2d3cb822ced9f6e Mon Sep 17 00:00:00 2001
+From: gta4lwifi <jessijs@local>
+Date: Fri, 11 Dec 2026 19:14:33 -0300
+Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
+ driver
+
+Add a minimal power_supply driver for the SMB5 charger block of the
+PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
+
+- "pmi632-usb": online (POWER_PATH_STATUS), usb_type (APSD result),
+  input current limit (ICL_STATUS) and USBIN voltage (ADC5)
+- "battery": status (SMB5 BATTERY_CHARGER_STATUS_1 enum, INHIBIT=0),
+  health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
+  programmed by the bootloader and an interim OCV-based capacity
+
+The driver never writes to charger registers; charging keeps running
+on the bootloader settings. usbin-plugin IRQ plus 30 s polling call
+power_supply_changed(). Capacity is a stopgap until a QG fuel gauge
+driver exists.
+---
+ drivers/power/supply/Kconfig           |  11 +
+ drivers/power/supply/Makefile          |   1 +
+ drivers/power/supply/pmi632_chg_lite.c | 438 +++++++++++++++++++++++++
+ 3 files changed, 450 insertions(+)
+ create mode 100644 drivers/power/supply/pmi632_chg_lite.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index bcfa63f..e867937 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -999,6 +999,17 @@ config BATTERY_UG3105
+ 	  device is off or suspended, the functionality of this driver is
+ 	  limited to reporting capacity only.
+ 
++config CHARGER_PMI632_LITE
++	tristate "Qualcomm PMI632 charger/battery status (read-only)"
++	depends on MFD_SPMI_PMIC || COMPILE_TEST
++	depends on IIO
++	depends on OF
++	help
++	  Read-only power_supply driver for the SMB5 charger block of the
++	  Qualcomm PMI632 PMIC, as used on the Samsung Galaxy Tab A7 10.4
++	  (SM-T500). It reports USB input and battery status to userspace
++	  and never changes charger settings programmed by the bootloader.
++
+ config CHARGER_QCOM_SMB2
+ 	tristate "Qualcomm PMI8998 PMIC charger driver"
+ 	depends on MFD_SPMI_PMIC
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 8dcb415..2d755de 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -115,5 +115,6 @@ obj-$(CONFIG_BATTERY_ACER_A500)	+= acer_a500_battery.o
+ obj-$(CONFIG_BATTERY_SURFACE)	+= surface_battery.o
+ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
++obj-$(CONFIG_CHARGER_PMI632_LITE)	+= pmi632_chg_lite.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_pmi8998_charger.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
+new file mode 100644
+index 0000000..4aaae17
+--- /dev/null
++++ b/drivers/power/supply/pmi632_chg_lite.c
+@@ -0,0 +1,438 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
++ * (Samsung Galaxy Tab A7 SM-T500 "gta4lwifi").
++ *
++ * Charging itself keeps running on the settings the bootloader programs into
++ * the PMI632 (stock T500: float voltage 4.40 V, fast charge 3.0 A): this
++ * driver NEVER writes a charger register. It only reports what the hardware
++ * is doing, so Android sees the charger and the battery:
++ *
++ *  - "pmi632-usb" (USB):  online, usb_type, input current limit, input voltage
++ *  - "battery":           status, health, voltage_now, capacity, temp, ...
++ *
++ * Register map from the downstream 4.19 smb5-reg.h (SMB5 status enum starts
++ * with INHIBIT_CHARGE = 0, unlike SMB2). Capacity is an interim estimate from
++ * the battery voltage (OCV table for a 4.40 V Li-ion cell, with a simple
++ * correction while charging) until a real QG fuel gauge driver exists.
++ */
++#include <linux/devm-helpers.h>
++#include <linux/iio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define CHGR_BASE			0x1000
++#define DCDC_BASE			0x1100
++#define USBIN_BASE			0x1300
++
++#define BATTERY_CHARGER_STATUS_1	(CHGR_BASE + 0x06)
++#define BATTERY_CHARGER_STATUS_MASK	GENMASK(2, 0)
++#define BATTERY_CHARGER_STATUS_2	(CHGR_BASE + 0x07)
++#define CHARGER_ERROR_STATUS_BAT_OV	BIT(1)
++#define BATTERY_CHARGER_STATUS_7	(CHGR_BASE + 0x0D)
++#define BAT_TEMP_STATUS_HOT_SOFT	BIT(5)
++#define BAT_TEMP_STATUS_COLD_SOFT	BIT(4)
++#define BAT_TEMP_STATUS_TOO_HOT		BIT(3)
++#define BAT_TEMP_STATUS_TOO_COLD	BIT(2)
++#define CHGR_FAST_CHARGE_CURRENT_CFG	(CHGR_BASE + 0x61)
++#define CHGR_FLOAT_VOLTAGE_CFG		(CHGR_BASE + 0x70)
++
++#define ICL_STATUS			(DCDC_BASE + 0x07)
++#define POWER_PATH_STATUS		(DCDC_BASE + 0x0B)
++#define USE_USBIN_BIT			BIT(4)
++#define VALID_INPUT_POWER_SOURCE_BIT	BIT(0)
++
++#define APSD_RESULT_STATUS		(USBIN_BASE + 0x08)
++#define QC_3P0_BIT			BIT(6)
++#define QC_2P0_BIT			BIT(5)
++#define FLOAT_CHARGER_BIT		BIT(4)
++#define DCP_CHARGER_BIT			BIT(3)
++#define CDP_CHARGER_BIT			BIT(2)
++#define OCP_CHARGER_BIT			BIT(1)
++#define SDP_CHARGER_BIT			BIT(0)
++#define USBIN_INT_RT_STS		(USBIN_BASE + 0x10)
++#define USBIN_PLUGIN_RT_STS_BIT		BIT(4)
++
++/* SMB5 BATTERY_CHARGER_STATUS_1[2:0] */
++enum {
++	INHIBIT_CHARGE = 0,
++	TRICKLE_CHARGE,
++	PRE_CHARGE,
++	FULLON_CHARGE,
++	TAPER_CHARGE,
++	TERMINATE_CHARGE,
++	PAUSE_CHARGE,
++	DISABLE_CHARGE,
++};
++
++#define POLL_MS		30000
++#define STEP_50MA	50000
++
++struct pmi632_chg {
++	struct device *dev;
++	struct regmap *regmap;
++	struct iio_channel *vbat, *usbin_v, *chg_temp;
++	struct power_supply *usb_psy, *bat_psy;
++	struct delayed_work work;
++	int last_online, last_status, last_capacity;
++};
++
++/* uV -> %, 4.40 V Li-ion, resting voltage (approximate, interim) */
++static const struct { int uv; int pct; } ocv_table[] = {
++	{ 4350000, 100 }, { 4250000, 92 }, { 4150000, 83 }, { 4060000, 74 },
++	{ 3980000, 64 },  { 3920000, 55 }, { 3870000, 46 }, { 3830000, 37 },
++	{ 3800000, 28 },  { 3770000, 20 }, { 3730000, 12 }, { 3690000, 6 },
++	{ 3600000, 2 },   { 3400000, 0 },
++};
++
++static int pmi632_read(struct pmi632_chg *chg, unsigned int reg, unsigned int *val)
++{
++	int rc = regmap_read(chg->regmap, reg, val);
++
++	if (rc)
++		dev_err_ratelimited(chg->dev, "read 0x%04x failed: %d\n", reg, rc);
++	return rc;
++}
++
++static int pmi632_usb_online(struct pmi632_chg *chg)
++{
++	unsigned int stat;
++
++	if (pmi632_read(chg, POWER_PATH_STATUS, &stat))
++		return 0;
++	return (stat & USE_USBIN_BIT) && (stat & VALID_INPUT_POWER_SOURCE_BIT);
++}
++
++static int pmi632_bat_status(struct pmi632_chg *chg)
++{
++	unsigned int stat, stat2;
++
++	if (!pmi632_usb_online(chg))
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++	if (pmi632_read(chg, BATTERY_CHARGER_STATUS_1, &stat) ||
++	    pmi632_read(chg, BATTERY_CHARGER_STATUS_2, &stat2))
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++	if (stat2 & CHARGER_ERROR_STATUS_BAT_OV)
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++
++	switch (stat & BATTERY_CHARGER_STATUS_MASK) {
++	case TRICKLE_CHARGE:
++	case PRE_CHARGE:
++	case FULLON_CHARGE:
++	case TAPER_CHARGE:
++		return POWER_SUPPLY_STATUS_CHARGING;
++	case TERMINATE_CHARGE:
++	case INHIBIT_CHARGE:
++		return POWER_SUPPLY_STATUS_FULL;
++	default: /* PAUSE, DISABLE */
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	}
++}
++
++static int pmi632_bat_health(struct pmi632_chg *chg)
++{
++	unsigned int stat;
++
++	if (pmi632_read(chg, BATTERY_CHARGER_STATUS_7, &stat))
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++	if (stat & BAT_TEMP_STATUS_TOO_HOT)
++		return POWER_SUPPLY_HEALTH_OVERHEAT;
++	if (stat & BAT_TEMP_STATUS_TOO_COLD)
++		return POWER_SUPPLY_HEALTH_COLD;
++	if (stat & BAT_TEMP_STATUS_HOT_SOFT)
++		return POWER_SUPPLY_HEALTH_WARM;
++	if (stat & BAT_TEMP_STATUS_COLD_SOFT)
++		return POWER_SUPPLY_HEALTH_COOL;
++	if (!pmi632_read(chg, BATTERY_CHARGER_STATUS_2, &stat) &&
++	    (stat & CHARGER_ERROR_STATUS_BAT_OV))
++		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++	return POWER_SUPPLY_HEALTH_GOOD;
++}
++
++static int pmi632_vbat_uv(struct pmi632_chg *chg, int *uv)
++{
++	int rc = iio_read_channel_processed(chg->vbat, uv);
++
++	/* ADC5 reports uV; accept mV too, just in case */
++	if (!rc && *uv > 0 && *uv < 10000)
++		*uv *= 1000;
++	return rc;
++}
++
++static int pmi632_capacity(struct pmi632_chg *chg)
++{
++	int uv, i, status;
++
++	if (pmi632_vbat_uv(chg, &uv))
++		return chg->last_capacity >= 0 ? chg->last_capacity : 50;
++
++	status = pmi632_bat_status(chg);
++	if (status == POWER_SUPPLY_STATUS_FULL)
++		return 100;
++	/* charging lifts VBAT above OCV: rough correction */
++	if (status == POWER_SUPPLY_STATUS_CHARGING)
++		uv -= 60000;
++
++	if (uv >= ocv_table[0].uv)
++		return 100;
++	for (i = 1; i < ARRAY_SIZE(ocv_table); i++) {
++		if (uv >= ocv_table[i].uv) {
++			int du = ocv_table[i - 1].uv - ocv_table[i].uv;
++			int dp = ocv_table[i - 1].pct - ocv_table[i].pct;
++
++			return ocv_table[i].pct + (uv - ocv_table[i].uv) * dp / du;
++		}
++	}
++	return 0;
++}
++
++static enum power_supply_property pmi632_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_MANUFACTURER,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++};
++
++static int pmi632_usb_get(struct power_supply *psy, enum power_supply_property psp,
++			  union power_supply_propval *val)
++{
++	struct pmi632_chg *chg = power_supply_get_drvdata(psy);
++	unsigned int stat;
++	int rc;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = pmi632_usb_online(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++		if (!pmi632_usb_online(chg) || pmi632_read(chg, APSD_RESULT_STATUS, &stat))
++			return 0;
++		if (stat & SDP_CHARGER_BIT)
++			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
++		else if (stat & CDP_CHARGER_BIT)
++			val->intval = POWER_SUPPLY_USB_TYPE_CDP;
++		else if (stat & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT | FLOAT_CHARGER_BIT))
++			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
++		else if (stat & OCP_CHARGER_BIT)
++			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		rc = pmi632_read(chg, ICL_STATUS, &stat);
++		if (rc)
++			return rc;
++		val->intval = stat * STEP_50MA;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return iio_read_channel_processed(chg->usbin_v, &val->intval);
++	case POWER_SUPPLY_PROP_MANUFACTURER:
++		val->strval = "Qualcomm";
++		return 0;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		val->strval = "PMI632";
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static enum power_supply_property pmi632_bat_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_SCOPE,
++};
++
++static int pmi632_bat_get(struct power_supply *psy, enum power_supply_property psp,
++			  union power_supply_propval *val)
++{
++	struct pmi632_chg *chg = power_supply_get_drvdata(psy);
++	unsigned int reg;
++	int rc;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = pmi632_bat_status(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = pmi632_bat_health(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return pmi632_vbat_uv(chg, &val->intval);
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = 4400000;
++		return 0;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		val->intval = pmi632_capacity(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		rc = pmi632_read(chg, CHGR_FAST_CHARGE_CURRENT_CFG, &reg);
++		if (rc)
++			return rc;
++		val->intval = reg * STEP_50MA;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		rc = pmi632_read(chg, CHGR_FLOAT_VOLTAGE_CFG, &reg);
++		if (rc)
++			return rc;
++		val->intval = 3600000 + reg * 10000;
++		return 0;
++	case POWER_SUPPLY_PROP_TEMP:
++		/* no battery thermistor channel yet: report 25.0 C (tenths of C) */
++		val->intval = 250;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = 7040000; /* SM-T500: 7040 mAh */
++		return 0;
++	case POWER_SUPPLY_PROP_SCOPE:
++		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct power_supply_desc pmi632_usb_desc = {
++	.name = "pmi632-usb",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
++	.properties = pmi632_usb_props,
++	.num_properties = ARRAY_SIZE(pmi632_usb_props),
++	.get_property = pmi632_usb_get,
++};
++
++static const struct power_supply_desc pmi632_bat_desc = {
++	.name = "battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = pmi632_bat_props,
++	.num_properties = ARRAY_SIZE(pmi632_bat_props),
++	.get_property = pmi632_bat_get,
++};
++
++static void pmi632_work(struct work_struct *work)
++{
++	struct pmi632_chg *chg = container_of(work, struct pmi632_chg, work.work);
++	int online = pmi632_usb_online(chg);
++	int status = pmi632_bat_status(chg);
++	int cap = pmi632_capacity(chg);
++
++	if (online != chg->last_online)
++		power_supply_changed(chg->usb_psy);
++	if (online != chg->last_online || status != chg->last_status ||
++	    cap != chg->last_capacity)
++		power_supply_changed(chg->bat_psy);
++	chg->last_online = online;
++	chg->last_status = status;
++	chg->last_capacity = cap;
++
++	schedule_delayed_work(&chg->work, msecs_to_jiffies(POLL_MS));
++}
++
++static irqreturn_t pmi632_usbin_irq(int irq, void *data)
++{
++	struct pmi632_chg *chg = data;
++
++	/* let the power path settle, then report */
++	mod_delayed_work(system_wq, &chg->work, msecs_to_jiffies(500));
++	return IRQ_HANDLED;
++}
++
++static int pmi632_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct pmi632_chg *chg;
++	unsigned int stat;
++	int irq, rc;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++	chg->dev = dev;
++	chg->last_online = chg->last_status = chg->last_capacity = -1;
++
++	chg->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!chg->regmap)
++		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
++
++	chg->vbat = devm_iio_channel_get(dev, "vbat");
++	if (IS_ERR(chg->vbat))
++		return dev_err_probe(dev, PTR_ERR(chg->vbat), "vbat channel\n");
++	chg->usbin_v = devm_iio_channel_get(dev, "usbin_v");
++	if (IS_ERR(chg->usbin_v))
++		return dev_err_probe(dev, PTR_ERR(chg->usbin_v), "usbin_v channel\n");
++
++	rc = regmap_read(chg->regmap, CHGR_FLOAT_VOLTAGE_CFG, &stat);
++	if (rc)
++		return dev_err_probe(dev, rc, "PMI632 charger not readable\n");
++	dev_info(dev, "PMI632 SMB5 (read-only): float %u mV\n", 3600 + stat * 10);
++
++	cfg.drv_data = chg;
++	cfg.fwnode = dev_fwnode(dev);
++	chg->usb_psy = devm_power_supply_register(dev, &pmi632_usb_desc, &cfg);
++	if (IS_ERR(chg->usb_psy))
++		return dev_err_probe(dev, PTR_ERR(chg->usb_psy), "usb psy\n");
++	chg->bat_psy = devm_power_supply_register(dev, &pmi632_bat_desc, &cfg);
++	if (IS_ERR(chg->bat_psy))
++		return dev_err_probe(dev, PTR_ERR(chg->bat_psy), "battery psy\n");
++
++	rc = devm_delayed_work_autocancel(dev, &chg->work, pmi632_work);
++	if (rc)
++		return rc;
++
++	irq = platform_get_irq_byname_optional(pdev, "usbin-plugin");
++	if (irq > 0) {
++		rc = devm_request_threaded_irq(dev, irq, NULL, pmi632_usbin_irq,
++					       IRQF_ONESHOT, "pmi632-usbin-plugin", chg);
++		if (rc)
++			dev_warn(dev, "usbin-plugin irq: %d, polling only\n", rc);
++		else
++			device_init_wakeup(dev, true);
++	}
++
++	schedule_delayed_work(&chg->work, 0);
++	return 0;
++}
++
++static const struct of_device_id pmi632_chg_match[] = {
++	{ .compatible = "samsung,gta4lwifi-pmi632-charger-lite" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pmi632_chg_match);
++
++static struct platform_driver pmi632_chg_driver = {
++	.probe = pmi632_probe,
++	.driver = {
++		.name = "pmi632-chg-lite",
++		.of_match_table = pmi632_chg_match,
++	},
++};
++module_platform_driver(pmi632_chg_driver);
++
++MODULE_DESCRIPTION("PMI632 SMB5 charger/battery read-only status (gta4lwifi)");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+
