@@ -32,7 +32,8 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
     - 🟩 `hci_probe` (commit `5274f81`): `HCI_CHANNEL_USER` ok, `qca/crbtfw21.tlv` + `crnv21.bin` carregados, BT 5.1, MAC real de `/efs/bluetooth/bt_addr` gravado via vendor `0xFC14` (NVM traz MAC falso).
     - 🟩 **HAL AIDL próprio `bt-hal-612` instalado (11/12, CI `48878683741`):** Bluetooth LIGADO nas Configurações com o MAC real, ciclo desliga/liga ok. Binário em `/data/vendor/firmware_612/bt-hal-612`; `.rc` do BT e `manifest.xml` editados in-place (0 inodes, via mapeamento dm rw temporário do `vendor`; backups em `C:\k612\lineage24\rc_baks\bt_5b\`). Falta testar pareamento.
     - (histórico) Faltava o HAL AIDL padrão (`android.hardware.bluetooth.IBluetoothHci/default`; o Android 17 tenta AIDL antes do HIDL 1.0). Texto anterior: falta testar o rádio `hci0` (`HCI_CHANNEL_USER` carregando `qca/crbtfw21.tlv` + `crnv21.bin`) e compilar/instalar HAL Bluetooth mainline `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`, já no `/vendor/etc/vintf/manifest.xml`).
-- ⬜ Fases 6 a 9 (bateria/carregamento/USB-C, áudio, câmeras/sensores [acelerômetro/rotação], tuning fino/ZRAM/empacotamento).
+- 🟨 Fase 6 (branch `6.12-phase6-battery`): 🟩 6A PMI632 no DT (`a0e9a9f`, CI `48882825907`): ADC lendo `vbat_sns`/`usb_in_v`/`usb_in_i`, hardware carrega no 6.12 (VBAT cai sem cabo e sobe com cabo). ⬜ Type-C, carregador SMB5, fuel gauge QG, health HAL.
+- ⬜ Fases 7 a 9 (áudio, câmeras/sensores [acelerômetro/rotação], tuning fino/ZRAM/empacotamento).
 
 ## Próximo passo
 1. Testar `hci0` (Bluetooth) com um pequeno `hci_probe` no `build-phase5-daemons.yml` e compilar/instalar o HAL `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`) para o Bluetooth funcionar nas Configurações do LineageOS 24.

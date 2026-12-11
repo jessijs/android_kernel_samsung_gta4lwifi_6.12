@@ -96,4 +96,11 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 
 Headset test (2026-12-11): DAPON H02D bonded (BR/EDR, 16-byte encryption), ACL up, A2DP/HFP profiles connected. Audio routing itself depends on Phase 7 (ADSP/LPASS).
 
-Next steps: merge Phase 5 PR, then ⬜ Phase 6 (battery/charging).
+Phase 5 merged in PR #6 (`29e3085`).
+
+## 🟨 Phase 6: battery, charging & USB-C — PMI632 (IN PROGRESS, branch `6.12-phase6-battery`)
+
+| Build (run) | Result | Evidence | Fix in next build |
+|------:|--------|----------|-------------------|
+| 30 (`48882825907`) | ✅ **PMI632 probed, ADC5 readings live, hardware charging confirmed** | `pmi632.dtsi` (SID 2/3) + `QCOM_SPMI_ADC5`, `QCOM_SPMI_TEMP_ALARM`, `NVMEM_SPMI_SDAM`. `vbat_sns` 4.276 V and `usb_in_v` 4.93 V on PC USB; unplugging drops VBAT to ~4.195 V, replugging brings it back to 4.255 V. Type-C/VBUS kept disabled, `dwc3` stays peripheral. | 6A-2 `qcom,pmi632-typec` + role switch, 6B SMB5 charger (stock `fv-max` 4.40 V, `fcc-max` 3.0 A), 6C QG fuel gauge (no mainline driver), 6D health HAL. |
+
