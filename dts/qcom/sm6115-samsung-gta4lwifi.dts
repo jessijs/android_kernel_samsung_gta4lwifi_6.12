@@ -22,6 +22,16 @@
 #include <dt-bindings/input/input.h>
 #include "sm6115.dtsi"
 #include "pm6125.dtsi"
+/*
+ * Phase 6A: PMI632 (charger/fuel-gauge PMIC) at SPMI SID 2/3, as in the
+ * stock T500 dtbo (P85946 "qcom,pmi632@2"). Only the always-on blocks of
+ * pmi632.dtsi are enabled here: ADC5 (vbat_sns, vph_pwr, usb_in_v/i,
+ * die/chg temp, bat_id), temp-alarm, GPIOs, SDAM, PBS. Type-C, VBUS/OTG,
+ * LPG and the vibrator stay disabled: dwc3 keeps dr_mode = "peripheral" so
+ * adb is not affected. Charging itself is still left to the hardware
+ * defaults set by the bootloader (stock: fv-max 4.40 V, fcc-max 3.0 A).
+ */
+#include "pmi632.dtsi"
 
 / {
 	model = "Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500)";
