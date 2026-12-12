@@ -98,7 +98,7 @@ Headset test (2026-12-11): DAPON H02D bonded (BR/EDR, 16-byte encryption), ACL u
 
 Phase 5 merged in PR #6 (`29e3085`).
 
-## 🟨 Phase 6: battery, charging & USB-C — PMI632 (IN PROGRESS, branch `6.12-phase6-battery`)
+## 🟩 Phase 6: battery, charging & USB-C — PMI632 (DONE, branch `6.12-phase6-battery`)
 
 | Build (run) | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
@@ -112,5 +112,7 @@ Phase 5 merged in PR #6 (`29e3085`).
 | 35 (`48920539542`) | ✅ **Wall charger input at 1.55 A** | Commit `702a0f7`. APSD = DCP → `USBIN_ICL_OPTIONS` HC mode + `ICL_OVERRIDE_AFTER_APSD`, ICL 1.55 A (stock `usb-icl-ua`), AICL on; back to the ABL USB 2.0 auto mode on unplug and at probe. Wall charger: "slow charging" gone; PC USB stays at 500 mA. | — |
 | 36 (`48921875690`) | ✅ **SOC survives reboots** | Commit `9e71921`. Reboot with the cable on jumped 93 → 98% (PON OCV biased by the running charger). SOC now kept in the stock QG SDAM slot (`0xB146` valid, `0xB147` SOC, magic `0x12345678`) and preferred at boot when within 10% of the PON estimate. One black screen (backlight on, no image) on the first boot of this build, not reproduced on a re-flash; no panic/tombstone, logs lost because the clock resets every boot. | PM6125 RTC |
 | 37 (`48926475277`) | ✅ **PM6125 RTC: correct time at boot** | Commit `2ba7076`. `&pm6125_rtc` okay + `RTC_DRV_PM8XXX`, read-only like stock (no `allow-set-time`). `/dev/rtc0` = `rtc-pm8xxx` (counts from 1970 as on stock); QTI `time_daemon` stops crash-looping and keeps the offset in `/data/vendor/time/ats_*`. Reboot with Wi-Fi off: lock screen shows the right time. | — |
+| 38 (`48928963769`) | ✅ **6A-2: Type-C + OTG** | Commit `ae12feb`. `&pmi632_typec` (usb-c-connector, dual role, `pd-disable`) + `&pmi632_vbus` (1 A, stock `otg-cl-ua`), dwc3 `dr_mode = "otg"` + `usb-role-switch` (default peripheral), `TYPEC_QCOM_PMIC` + `REGULATOR_QCOM_USB_VBUS`. PC: port0 sink/device, adb + MTP OK, charging. OTG: source/host, 5.0 V on USBIN, SanDisk pendrive enumerated (`sda1`/`sda2`). | vold fstab |
+| 6A-2 (no kernel build) | ✅ **USB pendrive mounts** | `/vendor/etc/fstab.emmc` `voldmanaged=usb` pattern expected the 4.19 node name (`*.ssusb/*.dwc3`); 6.12 is `4ef8800.usb/4e00000.dwc3`. Edited in place to `*/*.dwc3` (matches both kernels). Both partitions mounted (exFAT + `VTOYEFI` vfat), storage notification shown. | — |
 | 6D (no kernel build) | ✅ **Health HAL reads the supplies with proper SELinux labels** | 2 `genfscon` in `vendor_sepolicy.cil` (`battery` → `vendor_sysfs_battery_supply`, `pmi632-usb` → `vendor_sysfs_usb_supply`); `/odm/etc/selinux/precompiled_sepolicy` rebuilt with the tablet's own `secilc` (command verified to reproduce the original byte for byte). Both files edited in place through temporary dm rw mappings. 0 `hal_health` denials. Leftover: `system_suspend` reading `pmi632-usb/wakeupN/name`. | Label the psy wakeup nodes when going enforcing. |
 
