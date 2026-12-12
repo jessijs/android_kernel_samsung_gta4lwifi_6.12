@@ -203,3 +203,6 @@ CONFIG_NVMEM_SPMI_SDAM=y
 
 # Phase 6B: PMI632 SMB5 charger/battery status (read-only)
 CONFIG_CHARGER_PMI632_LITE=y
+
+# Phase 6: PM6125 RTC (read-only, offset kept by time_daemon)
+CONFIG_RTC_DRV_PM8XXX=y

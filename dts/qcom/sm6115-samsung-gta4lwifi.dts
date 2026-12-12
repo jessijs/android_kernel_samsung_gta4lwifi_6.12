@@ -422,6 +422,15 @@
 };
 
 /*
+ * Phase 6: PM6125 RTC. Read-only, as on stock (qcom,qpnp-rtc-write = <0>):
+ * no allow-set-time, so the QTI time_daemon keeps the wall-clock offset in
+ * /data/vendor/time, as it does on the 4.19 kernel.
+ */
+&pm6125_rtc {
+	status = "okay";
+};
+
+/*
  * Phase 6B: PMI632 SMB5 charger, read-only status (pmi632_chg_lite).
  * Exposes "pmi632-usb" and "battery" power supplies; never changes charge
  * parameters, so charging stays on the ABL settings (FV 4.40 V). It only pets
