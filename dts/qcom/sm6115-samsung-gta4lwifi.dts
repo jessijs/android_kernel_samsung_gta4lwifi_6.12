@@ -764,7 +764,51 @@
  * Phase 3B: Adreno 610 GPU (uses a630_sqe.fw and a610_zap.mdt via adreno_request_fw).
  */
 &gpu {
+	/*
+	 * Audit: sm6115.dtsi gives the GPU no interconnect path. While the
+	 * interconnect sync_state was stuck (no bwmon) DDR stayed at the boot
+	 * vote; once it synced, DDR fell to the display vote (~800 MB/s) and the
+	 * UI crawled with the GPU pinned at 950 MHz. Vote GPU->DDR bandwidth per
+	 * OPP (values follow the A702 table in agatti.dtsi).
+	 */
+	interconnects = <&bimc MASTER_GRAPHICS_3D RPM_ALWAYS_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ALWAYS_TAG>;
+	interconnect-names = "gfx-mem";
 	status = "okay";
+};
+
+&gpu_opp_table {
+	opp-320000000 {
+		opp-peak-kBps = <1720000>;
+	};
+
+	opp-465000000 {
+		opp-peak-kBps = <2929000>;
+	};
+
+	opp-600000000 {
+		opp-peak-kBps = <3879000>;
+	};
+
+	opp-745000000 {
+		opp-peak-kBps = <5412000>;
+	};
+
+	opp-820000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-900000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-950000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-980000000 {
+		opp-peak-kBps = <6881000>;
+	};
 };
 
 /*
