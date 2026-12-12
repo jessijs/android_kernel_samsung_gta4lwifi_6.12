@@ -1,6 +1,6 @@
-From b7f358bc48de89cdd08886ebca972dbe8060db90 Mon Sep 17 00:00:00 2001
+From 8af27065aedbe421f493f0c8ef635b31c7c6dd65 Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 20:22:53 -0300
+Date: Fri, 11 Dec 2026 23:07:23 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -11,20 +11,22 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
   input current limit (ICL_STATUS) and USBIN voltage (ADC5)
 - "battery": status (SMB5 BATTERY_CHARGER_STATUS_1 enum, INHIBIT=0),
   health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
-  programmed by the bootloader and an interim OCV-based capacity
+  programmed by the bootloader, temp (ADC5 BAT_THERM) and capacity /
+  current_now / charge_counter from a coulomb counter on the QG ADC
+  (seeded from the QG PON OCV through the stock 7040 mAh profile,
+  resynced on the QG sleep OCV)
 
 The driver never changes charge parameters; charging keeps running
 on the bootloader settings. The only register written is the SMB5
 bark/bite watchdog pet (MISC 0x43): ABL arms it with "bite disables
 charging", so it is petted from the wdog-bark IRQ (as downstream
 qpnp-smb5 does) and from the 30 s poll. usbin-plugin IRQ plus the poll
-call power_supply_changed(). Capacity is a stopgap until a QG fuel gauge
-driver exists.
+call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  11 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 492 +++++++++++++++++++++++++
- 3 files changed, 504 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 669 +++++++++++++++++++++++++
+ 3 files changed, 681 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -62,10 +64,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..efdb12d
+index 0000000..3f2eb41
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,669 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -87,14 +89,21 @@ index 0000000..efdb12d
 + *  - "battery":           status, health, voltage_now, capacity, temp, ...
 + *
 + * Register map from the downstream 4.19 smb5-reg.h (SMB5 status enum starts
-+ * with INHIBIT_CHARGE = 0, unlike SMB2). Capacity is an interim estimate from
-+ * the battery voltage (OCV table for a 4.40 V Li-ion cell, with a simple
-+ * correction while charging) until a real QG fuel gauge driver exists.
++ * with INHIBIT_CHARGE = 0, unlike SMB2).
++ *
++ * Capacity: a small coulomb counter on top of the PMI632 QG ADC (read-only).
++ * It starts from the QG power-on OCV mapped through the stock 7040 mAh QG
++ * profile, integrates the QG battery current every 10 s, resyncs to the QG
++ * sleep "good OCV" after suspend, snaps to 100 % on charge termination and
++ * follows the voltage near empty. Battery temperature comes from the ADC5
++ * BAT_THERM channel when the DT provides it.
 + */
 +#include <linux/devm-helpers.h>
 +#include <linux/iio/consumer.h>
 +#include <linux/interrupt.h>
 +#include <linux/kernel.h>
++#include <linux/ktime.h>
++#include <linux/math64.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
@@ -150,25 +159,75 @@ index 0000000..efdb12d
 +	DISABLE_CHARGE,
 +};
 +
-+#define POLL_MS		30000
++/* QG (battery gauge ADC) block, read-only use */
++#define QG_BASE				0x4800
++#define QG_PERPH_SUBTYPE		(QG_BASE + 0x05)
++#define QG_ADC_IBAT_5A			0x03
++#define QG_S7_PON_OCV_V_DATA0		(QG_BASE + 0x70)
++#define QG_S3_GOOD_OCV_V_DATA0		(QG_BASE + 0x74)
++#define QG_LAST_ADC_V_DATA0		(QG_BASE + 0xC0)
++#define QG_LAST_ADC_I_DATA0		(QG_BASE + 0xC2)
++#define QG_V_INVALID			0x8000
++
++#define POLL_MS		10000
 +#define STEP_50MA	50000
++#define DESIGN_UAH	7040000LL	/* SM-T500 battery, 7040 mAh */
++#define SLEEP_UA	15000		/* assumed drain while suspended */
 +
 +struct pmi632_chg {
 +	struct device *dev;
 +	struct regmap *regmap;
-+	struct iio_channel *vbat, *usbin_v, *chg_temp;
++	struct iio_channel *vbat, *usbin_v, *bat_therm;
 +	struct power_supply *usb_psy, *bat_psy;
 +	struct delayed_work work;
 +	int last_online, last_status, last_capacity;
++	/* coulomb counter */
++	bool qg_ok;
++	int ibat_scale;			/* nA per LSB */
++	s64 charge_uah;
++	int ibat_ua;			/* >0 discharging (QG sign) */
++	u16 last_good_ocv;
++	ktime_t last_ts;
 +};
 +
-+/* uV -> %, 4.40 V Li-ion, resting voltage (approximate, interim) */
-+static const struct { int uv; int pct; } ocv_table[] = {
-+	{ 4350000, 100 }, { 4250000, 92 }, { 4150000, 83 }, { 4060000, 74 },
-+	{ 3980000, 64 },  { 3920000, 55 }, { 3870000, 46 }, { 3830000, 37 },
-+	{ 3800000, 28 },  { 3770000, 20 }, { 3730000, 12 }, { 3690000, 6 },
-+	{ 3600000, 2 },   { 3400000, 0 },
++/*
++ * OCV (mV) -> SOC (%), 25 C column of the stock "SCUD LISHEN 4V4 7040mAh" QG
++ * profile (P85946 dtbo, qcom,pc-temp-v1-lut). The ATL profile differs by a
++ * few mV only.
++ */
++static const struct { u16 mv; u8 pct; } ocv_table[] = {
++	{ 4378, 100 }, { 4356, 98 }, { 4334, 96 }, { 4311, 94 }, { 4287, 92 },
++	{ 4263, 90 }, { 4239, 88 }, { 4214, 86 }, { 4191, 84 }, { 4168, 82 },
++	{ 4146, 80 }, { 4124, 78 }, { 4102, 76 }, { 4081, 74 }, { 4061, 72 },
++	{ 4042, 70 }, { 4024, 68 }, { 4006, 66 }, { 3991, 64 }, { 3976, 62 },
++	{ 3958, 60 }, { 3933, 58 }, { 3909, 56 }, { 3893, 54 }, { 3880, 52 },
++	{ 3869, 50 }, { 3859, 48 }, { 3850, 46 }, { 3842, 44 }, { 3834, 42 },
++	{ 3827, 40 }, { 3821, 38 }, { 3815, 36 }, { 3811, 34 }, { 3808, 32 },
++	{ 3804, 30 }, { 3800, 28 }, { 3796, 26 }, { 3790, 24 }, { 3782, 22 },
++	{ 3772, 20 }, { 3761, 18 }, { 3748, 16 }, { 3731, 14 }, { 3717, 12 },
++	{ 3707, 10 }, { 3704, 9 }, { 3702, 8 }, { 3700, 7 }, { 3697, 6 },
++	{ 3678, 5 }, { 3635, 4 }, { 3579, 3 }, { 3502, 2 }, { 3382, 1 },
++	{ 3000, 0 },
 +};
++
++/* OCV in uV -> SOC in 0.01 % */
++static int pmi632_ocv_to_soc(int uv)
++{
++	int mv = uv / 1000, i;
++
++	if (mv >= ocv_table[0].mv)
++		return 10000;
++	for (i = 1; i < ARRAY_SIZE(ocv_table); i++) {
++		if (mv >= ocv_table[i].mv) {
++			int dmv = ocv_table[i - 1].mv - ocv_table[i].mv;
++			int dp = (ocv_table[i - 1].pct - ocv_table[i].pct) * 100;
++
++			return ocv_table[i].pct * 100 +
++			       (mv - ocv_table[i].mv) * dp / dmv;
++		}
++	}
++	return 0;
++}
 +
 +static int pmi632_read(struct pmi632_chg *chg, unsigned int reg, unsigned int *val)
 +{
@@ -247,31 +306,129 @@ index 0000000..efdb12d
 +	return 0;
 +}
 +
-+static int pmi632_capacity(struct pmi632_chg *chg)
++static int pmi632_read16(struct pmi632_chg *chg, unsigned int reg, u16 *val)
 +{
-+	int uv, i, status;
++	u8 buf[2];
++	int rc = regmap_bulk_read(chg->regmap, reg, buf, 2);
 +
-+	if (pmi632_vbat_uv(chg, &uv))
-+		return chg->last_capacity >= 0 ? chg->last_capacity : 50;
++	if (rc)
++		return rc;
++	*val = buf[0] | (buf[1] << 8);
++	return 0;
++}
 +
-+	status = pmi632_bat_status(chg);
-+	if (status == POWER_SUPPLY_STATUS_FULL)
-+		return 100;
-+	/* charging lifts VBAT above OCV: rough correction */
-+	if (status == POWER_SUPPLY_STATUS_CHARGING)
-+		uv -= 60000;
++static int pmi632_qg_vraw_to_uv(u16 raw)
++{
++	return div_u64(194637ULL * raw, 1000);
++}
 +
-+	if (uv >= ocv_table[0].uv)
-+		return 100;
-+	for (i = 1; i < ARRAY_SIZE(ocv_table); i++) {
-+		if (uv >= ocv_table[i].uv) {
-+			int du = ocv_table[i - 1].uv - ocv_table[i].uv;
-+			int dp = ocv_table[i - 1].pct - ocv_table[i].pct;
++/* QG battery current, uA, > 0 while discharging */
++static int pmi632_qg_ibat(struct pmi632_chg *chg, int *ua)
++{
++	u16 raw;
++	int rc = pmi632_read16(chg, QG_LAST_ADC_I_DATA0, &raw);
 +
-+			return ocv_table[i].pct + (uv - ocv_table[i].uv) * dp / du;
++	if (rc)
++		return rc;
++	*ua = div_s64((s64)(s16)raw * chg->ibat_scale, 1000);
++	return 0;
++}
++
++static void pmi632_soc_from_ocv(struct pmi632_chg *chg, int uv, const char *why)
++{
++	int soc = pmi632_ocv_to_soc(uv);
++
++	chg->charge_uah = div_s64(DESIGN_UAH * soc, 10000);
++	dev_info(chg->dev, "SOC %d.%02d%% from %s OCV %d mV\n",
++		 soc / 100, soc % 100, why, uv / 1000);
++}
++
++static void pmi632_qg_init(struct pmi632_chg *chg)
++{
++	unsigned int sub = 0;
++	u16 raw;
++	int uv;
++
++	chg->qg_ok = !pmi632_read(chg, QG_PERPH_SUBTYPE, &sub) &&
++		     !pmi632_read16(chg, QG_LAST_ADC_V_DATA0, &raw);
++	chg->ibat_scale = sub == QG_ADC_IBAT_5A ? 152588 : 305176;
++
++	/* PON OCV: taken by the QG at power-on with the load still low */
++	if (chg->qg_ok && !pmi632_read16(chg, QG_S7_PON_OCV_V_DATA0, &raw) &&
++	    raw && raw != QG_V_INVALID)
++		pmi632_soc_from_ocv(chg, pmi632_qg_vraw_to_uv(raw), "PON");
++	else if (!pmi632_vbat_uv(chg, &uv))
++		pmi632_soc_from_ocv(chg, uv, "VBAT");
++	else
++		chg->charge_uah = DESIGN_UAH / 2;
++
++	if (chg->qg_ok)
++		pmi632_read16(chg, QG_S3_GOOD_OCV_V_DATA0, &chg->last_good_ocv);
++	chg->last_ts = ktime_get_boottime();
++}
++
++/* Coulomb counter step; called from the poll work */
++static void pmi632_qg_update(struct pmi632_chg *chg, int status)
++{
++	ktime_t now = ktime_get_boottime();
++	s64 dt_ms = ktime_ms_delta(now, chg->last_ts);
++	u16 ocv;
++	int ua, uv;
++
++	chg->last_ts = now;
++	if (!chg->qg_ok)
++		return;
++
++	/* the QG takes a "good OCV" while the system sleeps: resync to it */
++	if (!pmi632_read16(chg, QG_S3_GOOD_OCV_V_DATA0, &ocv) &&
++	    ocv != chg->last_good_ocv) {
++		chg->last_good_ocv = ocv;
++		if (ocv && ocv != QG_V_INVALID) {
++			pmi632_soc_from_ocv(chg, pmi632_qg_vraw_to_uv(ocv), "sleep");
++			dt_ms = 0;
 +		}
 +	}
-+	return 0;
++
++	if (pmi632_qg_ibat(chg, &ua))
++		return;
++	/* a long gap means we were suspended: assume a small sleep drain */
++	if (dt_ms > 3 * POLL_MS)
++		chg->charge_uah -= div_s64((s64)SLEEP_UA * dt_ms, 3600000);
++	else
++		chg->charge_uah -= div_s64((s64)ua * dt_ms, 3600000);
++	chg->ibat_ua = ua;
++
++	if (status == POWER_SUPPLY_STATUS_FULL)
++		chg->charge_uah = DESIGN_UAH;
++	/* near empty the voltage is the better witness */
++	if (status == POWER_SUPPLY_STATUS_DISCHARGING && !pmi632_vbat_uv(chg, &uv) &&
++	    uv < 3500000) {
++		s64 cap = div_s64(DESIGN_UAH * pmi632_ocv_to_soc(uv + 100000), 10000);
++
++		if (chg->charge_uah > cap)
++			chg->charge_uah = cap;
++	}
++	chg->charge_uah = clamp_t(s64, chg->charge_uah, 0, DESIGN_UAH);
++}
++
++static int pmi632_capacity(struct pmi632_chg *chg)
++{
++	int pct = div64_s64(chg->charge_uah * 100 + DESIGN_UAH / 2, DESIGN_UAH);
++
++	/* keep 100 % only when the charger says so */
++	if (pct >= 100 && pmi632_bat_status(chg) == POWER_SUPPLY_STATUS_CHARGING)
++		pct = 99;
++	return clamp(pct, 0, 100);
++}
++
++static int pmi632_bat_temp(struct pmi632_chg *chg)
++{
++	int mdegc;
++
++	if (chg->bat_therm && iio_read_channel_processed(chg->bat_therm, &mdegc) >= 0 &&
++	    mdegc > -30000 && mdegc < 90000)
++		return mdegc / 100;	/* tenths of C */
++	return 250;
 +}
 +
 +static enum power_supply_property pmi632_usb_props[] = {
@@ -349,6 +506,10 @@ index 0000000..efdb12d
 +	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 +	POWER_SUPPLY_PROP_TEMP,
 +	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
 +	POWER_SUPPLY_PROP_SCOPE,
 +};
 +
@@ -393,11 +554,21 @@ index 0000000..efdb12d
 +		val->intval = 3600000 + reg * 10000;
 +		return 0;
 +	case POWER_SUPPLY_PROP_TEMP:
-+		/* no battery thermistor channel yet: report 25.0 C (tenths of C) */
-+		val->intval = 250;
++		val->intval = pmi632_bat_temp(chg);
 +		return 0;
 +	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-+		val->intval = 7040000; /* SM-T500: 7040 mAh */
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		val->intval = DESIGN_UAH;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		val->intval = chg->charge_uah;
++		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		/* power_supply/Android convention: > 0 while charging */
++		if (!chg->qg_ok || pmi632_qg_ibat(chg, &rc))
++			return -ENODATA;
++		val->intval = -rc;
 +		return 0;
 +	case POWER_SUPPLY_PROP_SCOPE:
 +		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
@@ -444,6 +615,7 @@ index 0000000..efdb12d
 +
 +	online = pmi632_usb_online(chg);
 +	status = pmi632_bat_status(chg);
++	pmi632_qg_update(chg, status);
 +	cap = pmi632_capacity(chg);
 +
 +	if (online != chg->last_online)
@@ -497,12 +669,19 @@ index 0000000..efdb12d
 +	chg->usbin_v = devm_iio_channel_get(dev, "usbin_v");
 +	if (IS_ERR(chg->usbin_v))
 +		return dev_err_probe(dev, PTR_ERR(chg->usbin_v), "usbin_v channel\n");
++	chg->bat_therm = devm_iio_channel_get(dev, "bat_therm");
++	if (IS_ERR(chg->bat_therm)) {
++		if (PTR_ERR(chg->bat_therm) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		chg->bat_therm = NULL;
++	}
 +
 +	rc = regmap_read(chg->regmap, CHGR_FLOAT_VOLTAGE_CFG, &stat);
 +	if (rc)
 +		return dev_err_probe(dev, rc, "PMI632 charger not readable\n");
 +	dev_info(dev, "PMI632 SMB5 (status + wdog pet): float %u mV\n", 3600 + stat * 10);
 +	pmi632_pet_wdog(chg);
++	pmi632_qg_init(chg);
 +
 +	cfg.drv_data = chg;
 +	cfg.fwnode = dev_fwnode(dev);
