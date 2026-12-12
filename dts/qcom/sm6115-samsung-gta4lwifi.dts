@@ -20,8 +20,19 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/thermal/thermal.h>
 #include "sm6115.dtsi"
 #include "pm6125.dtsi"
+/*
+ * Phase 6A: PMI632 (charger/fuel-gauge PMIC) at SPMI SID 2/3, as in the
+ * stock T500 dtbo (P85946 "qcom,pmi632@2"). Only the always-on blocks of
+ * pmi632.dtsi are enabled here: ADC5 (vbat_sns, vph_pwr, usb_in_v/i,
+ * die/chg temp, bat_id), temp-alarm, GPIOs, SDAM, PBS; Type-C and VBUS/OTG
+ * are enabled further down (Phase 6A-2). LPG and the vibrator stay disabled.
+ * Charge voltage/current are still left to the bootloader settings
+ * (stock: fv-max 4.40 V, fcc-max 3.0 A).
+ */
+#include "pmi632.dtsi"
 
 / {
 	model = "Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500)";
@@ -361,7 +372,7 @@
 	};
 };
 
-/* USB 2.0 Type-C port, peripheral only for now (no extcon/charger yet) */
+/* USB 2.0 Type-C port */
 &usb {
 	/*
 	 * No USB3 PHY in use: clock the PIPE interface from UTMI, otherwise
@@ -372,12 +383,22 @@
 	status = "okay";
 };
 
+/*
+ * Phase 6A-2: dual role. The PMI632 Type-C port (TCPM, no PD) drives the
+ * dwc3 role switch; peripheral is the default until it reports otherwise,
+ * so adb keeps working if the Type-C driver is not there.
+ */
 &usb_dwc3 {
-	/delete-property/ usb-role-switch;
 	maximum-speed = "high-speed";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	phys = <&usb_hsphy>;
 	phy-names = "usb2-phy";
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&pmi632_hs_in>;
 };
 
 &usb_hsphy {
@@ -409,6 +430,292 @@
 &pon_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
+};
+
+/*
+ * Phase 6A-2: PMI632 Type-C (CC detection, no PD on PMI632) and the OTG
+ * VBUS boost, limited to 1 A like stock (qcom,otg-cl-ua = <1000000>).
+ * USB 2.0 only: no SS lane to the (disabled) QMP phy.
+ */
+&pmi632_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <1000000>;
+	status = "okay";
+};
+
+&pmi632_typec {
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		typec-power-opmode = "default";
+		pd-disable;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				pmi632_hs_in: endpoint {
+					remote-endpoint = <&usb_dwc3_hs>;
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Phase 6: SoC thermal (TSENS). The sm6115.dtsi CPU zones have passive
+ * trips at 90/95 C and a critical one at 110 C but no cooling maps: let
+ * them throttle their cluster through cpufreq-hw (step_wise). The GPU zone
+ * already throttles the GPU (devfreq) in sm6115.dtsi.
+ */
+&CPU0 {
+	#cooling-cells = <2>;
+};
+
+&CPU1 {
+	#cooling-cells = <2>;
+};
+
+&CPU2 {
+	#cooling-cells = <2>;
+};
+
+&CPU3 {
+	#cooling-cells = <2>;
+};
+
+&CPU4 {
+	#cooling-cells = <2>;
+};
+
+&CPU5 {
+	#cooling-cells = <2>;
+};
+
+&CPU6 {
+	#cooling-cells = <2>;
+};
+
+&CPU7 {
+	#cooling-cells = <2>;
+};
+
+&{/thermal-zones/cpu4-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu4_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu4_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu5-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu5_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu5_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu6-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu6_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu6_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu7-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu7_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu7_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu45-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu45_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu45_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu67-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu67_alert0>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu67_alert1>;
+			cooling-device = <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu0123-thermal} {
+	polling-delay-passive = <250>;
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu0123_alert0>;
+			cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+
+		map1 {
+			trip = <&cpu0123_alert1>;
+			cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+/*
+ * Phase 6: PM6125 RTC. Read-only, as on stock (qcom,qpnp-rtc-write = <0>):
+ * no allow-set-time, so the QTI time_daemon keeps the wall-clock offset in
+ * /data/vendor/time, as it does on the 4.19 kernel.
+ */
+&pm6125_rtc {
+	status = "okay";
+};
+
+/*
+ * Phase 6B: PMI632 SMB5 charger, read-only status (pmi632_chg_lite).
+ * Exposes "pmi632-usb" and "battery" power supplies; never changes charge
+ * parameters, so charging stays on the ABL settings (FV 4.40 V). It only pets
+ * the SMB5 watchdog that ABL arms with "bite disables charging" (wdog-bark).
+ * pmic@2 has no label in pmi632.dtsi, hence the path through spmi_bus.
+ */
+&spmi_bus {
+	pmic@2 {
+		pmi632_charger: charger@1000 {
+			compatible = "samsung,gta4lwifi-pmi632-charger-lite";
+			reg = <0x1000>;
+			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+				     <0x2 0x16 0x1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "usbin-plugin", "wdog-bark";
+			io-channels = <&pmi632_adc ADC5_VBAT_SNS>,
+				      <&pmi632_adc ADC5_USB_IN_V_16>,
+				      <&pmi632_adc ADC5_BAT_THERM_30K_PU>;
+			io-channel-names = "vbat", "usbin_v", "bat_therm";
+		};
+	};
+};
+
+/*
+ * Phase 6C: battery thermistor. Stock T500 qpnp-qg reads "batt-therm" on
+ * BAT_THERM with the 30k pull-up (0x2a, lut-index 1); 100k is kept for
+ * comparison. Both are ratiometric voltages (patch 0005), converted with
+ * the stock NTC table in pmi632_chg_lite.
+ */
+&pmi632_adc {
+	channel@2a {
+		reg = <ADC5_BAT_THERM_30K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "bat_therm_30k";
+	};
+
+	channel@4a {
+		reg = <ADC5_BAT_THERM_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "bat_therm_100k";
+	};
 };
 
 /*

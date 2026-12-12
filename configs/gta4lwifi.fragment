@@ -195,3 +195,21 @@ CONFIG_BT_HCIUART_SERDEV=y
 CONFIG_BT_HCIUART_H4=y
 CONFIG_BT_HCIUART_QCA=y
 CONFIG_BT_QCA=y
+
+# Phase 6A: PMI632 / PM6125 ADC5 + temp alarm + SDAM (read-only blocks)
+CONFIG_QCOM_SPMI_ADC5=y
+CONFIG_QCOM_SPMI_TEMP_ALARM=y
+CONFIG_NVMEM_SPMI_SDAM=y
+
+# Phase 6B: PMI632 SMB5 charger/battery status (read-only)
+CONFIG_CHARGER_PMI632_LITE=y
+
+# Phase 6: PM6125 RTC (read-only, offset kept by time_daemon)
+CONFIG_RTC_DRV_PM8XXX=y
+
+# Phase 6A-2: PMI632 Type-C port (TCPM) + OTG VBUS boost
+CONFIG_TYPEC_QCOM_PMIC=y
+CONFIG_REGULATOR_QCOM_USB_VBUS=y
+
+# Phase 6: SoC thermal sensors (TSENS) for CPU/GPU throttling and critical shutdown
+CONFIG_QCOM_TSENS=y
