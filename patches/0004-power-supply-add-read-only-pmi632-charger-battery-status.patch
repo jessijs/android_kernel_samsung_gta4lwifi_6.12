@@ -1,6 +1,6 @@
-From bc4a8eb91be71d4cbd230fe45f94bdff8b15fb7c Mon Sep 17 00:00:00 2001
+From b7f358bc48de89cdd08886ebca972dbe8060db90 Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 19:41:45 -0300
+Date: Fri, 11 Dec 2026 20:22:53 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -13,15 +13,18 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
   health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
   programmed by the bootloader and an interim OCV-based capacity
 
-The driver never writes to charger registers; charging keeps running
-on the bootloader settings. usbin-plugin IRQ plus 30 s polling call
-power_supply_changed(). Capacity is a stopgap until a QG fuel gauge
+The driver never changes charge parameters; charging keeps running
+on the bootloader settings. The only register written is the SMB5
+bark/bite watchdog pet (MISC 0x43): ABL arms it with "bite disables
+charging", so it is petted from the wdog-bark IRQ (as downstream
+qpnp-smb5 does) and from the 30 s poll. usbin-plugin IRQ plus the poll
+call power_supply_changed(). Capacity is a stopgap until a QG fuel gauge
 driver exists.
 ---
  drivers/power/supply/Kconfig           |  11 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 452 +++++++++++++++++++++++++
- 3 files changed, 464 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 492 +++++++++++++++++++++++++
+ 3 files changed, 504 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -59,10 +62,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..985006c
+index 0000000..efdb12d
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,492 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -70,8 +73,15 @@ index 0000000..985006c
 + *
 + * Charging itself keeps running on the settings the bootloader programs into
 + * the PMI632 (stock T500: float voltage 4.40 V, fast charge 3.0 A): this
-+ * driver NEVER writes a charger register. It only reports what the hardware
-+ * is doing, so Android sees the charger and the battery:
++ * driver never changes a charge parameter. It only reports what the hardware
++ * is doing, so Android sees the charger and the battery.
++ *
++ * The one register it writes is the SMB5 watchdog pet (MISC 0x43): ABL arms
++ * the bark/bite watchdog with "bite disables charging" (0x1653 = 0x8c, bark
++ * 128 s), exactly like the downstream qpnp-smb5 driver, which pets it from
++ * the wdog-bark IRQ. Without a pet, charging stops ~2 minutes after plug-in
++ * (BATTERY_CHARGER_STATUS_1 = DISABLE). We pet it from the same wake-capable
++ * bark IRQ and from the 30 s poll.
 + *
 + *  - "pmi632-usb" (USB):  online, usb_type, input current limit, input voltage
 + *  - "battery":           status, health, voltage_now, capacity, temp, ...
@@ -123,6 +133,10 @@ index 0000000..985006c
 +#define SDP_CHARGER_BIT			BIT(0)
 +#define USBIN_INT_RT_STS		(USBIN_BASE + 0x10)
 +#define USBIN_PLUGIN_RT_STS_BIT		BIT(4)
++
++#define MISC_BASE			0x1600
++#define BARK_BITE_WDOG_PET		(MISC_BASE + 0x43)
++#define BARK_BITE_WDOG_PET_BIT		BIT(0)
 +
 +/* SMB5 BATTERY_CHARGER_STATUS_1[2:0] */
 +enum {
@@ -413,12 +427,24 @@ index 0000000..985006c
 +	.get_property = pmi632_bat_get,
 +};
 +
++static void pmi632_pet_wdog(struct pmi632_chg *chg)
++{
++	int rc = regmap_write(chg->regmap, BARK_BITE_WDOG_PET, BARK_BITE_WDOG_PET_BIT);
++
++	if (rc)
++		dev_err_ratelimited(chg->dev, "watchdog pet failed: %d\n", rc);
++}
++
 +static void pmi632_work(struct work_struct *work)
 +{
 +	struct pmi632_chg *chg = container_of(work, struct pmi632_chg, work.work);
-+	int online = pmi632_usb_online(chg);
-+	int status = pmi632_bat_status(chg);
-+	int cap = pmi632_capacity(chg);
++	int online, status, cap;
++
++	pmi632_pet_wdog(chg);
++
++	online = pmi632_usb_online(chg);
++	status = pmi632_bat_status(chg);
++	cap = pmi632_capacity(chg);
 +
 +	if (online != chg->last_online)
 +		power_supply_changed(chg->usb_psy);
@@ -438,6 +464,12 @@ index 0000000..985006c
 +
 +	/* let the power path settle, then report */
 +	mod_delayed_work(system_wq, &chg->work, msecs_to_jiffies(500));
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t pmi632_wdog_bark_irq(int irq, void *data)
++{
++	pmi632_pet_wdog(data);
 +	return IRQ_HANDLED;
 +}
 +
@@ -469,7 +501,8 @@ index 0000000..985006c
 +	rc = regmap_read(chg->regmap, CHGR_FLOAT_VOLTAGE_CFG, &stat);
 +	if (rc)
 +		return dev_err_probe(dev, rc, "PMI632 charger not readable\n");
-+	dev_info(dev, "PMI632 SMB5 (read-only): float %u mV\n", 3600 + stat * 10);
++	dev_info(dev, "PMI632 SMB5 (status + wdog pet): float %u mV\n", 3600 + stat * 10);
++	pmi632_pet_wdog(chg);
 +
 +	cfg.drv_data = chg;
 +	cfg.fwnode = dev_fwnode(dev);
@@ -492,6 +525,16 @@ index 0000000..985006c
 +			dev_warn(dev, "usbin-plugin irq: %d, polling only\n", rc);
 +		else
 +			device_init_wakeup(dev, true);
++	}
++
++	irq = platform_get_irq_byname_optional(pdev, "wdog-bark");
++	if (irq > 0) {
++		rc = devm_request_threaded_irq(dev, irq, NULL, pmi632_wdog_bark_irq,
++					       IRQF_ONESHOT, "pmi632-wdog-bark", chg);
++		if (rc)
++			dev_warn(dev, "wdog-bark irq: %d, petting from poll only\n", rc);
++		else
++			enable_irq_wake(irq);
 +	}
 +
 +	schedule_delayed_work(&chg->work, 0);
