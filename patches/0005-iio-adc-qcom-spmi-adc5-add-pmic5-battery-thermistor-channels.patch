@@ -1,0 +1,43 @@
+From d1e458308af041fba30afd8ddf332b8f06adf3c0 Mon Sep 17 00:00:00 2001
+From: gta4lwifi <jessijs@local>
+Date: Sat, 12 Dec 2026 01:56:52 -0300
+Subject: [PATCH] iio: adc: qcom-spmi-adc5: add PMIC5 battery thermistor
+ channels
+
+The PMIC5 ADC has battery thermistor inputs with 30k, 100k and 400k
+pull-ups (BAT_THERM_xxK_PU, 0x2a/0x4a/0x6a), used by the charger and
+fuel gauge on PMI632/PM6150-class PMICs, but adc5_chans_pmic has no
+entry for them, so a DT channel node for them gets no _input.
+
+Add them as ratiometric voltage channels. The voltage-to-temperature
+curve depends on the NTC fitted in the battery pack, so the consumer
+converts it with the pack's own table.
+---
+ drivers/iio/adc/qcom-spmi-adc5.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/iio/adc/qcom-spmi-adc5.c b/drivers/iio/adc/qcom-spmi-adc5.c
+index 9b69f40..c4ab9de 100644
+--- a/drivers/iio/adc/qcom-spmi-adc5.c
++++ b/drivers/iio/adc/qcom-spmi-adc5.c
+@@ -545,6 +545,17 @@ static const struct adc5_channels adc5_chans_pmic[ADC5_MAX_CHANNEL] = {
+ 					SCALE_HW_CALIB_XOTHERM)
+ 	[ADC5_BAT_ID_100K_PU]	= ADC5_CHAN_TEMP("bat_id", 0,
+ 					SCALE_HW_CALIB_DEFAULT)
++	/*
++	 * Battery thermistor, ratiometric: reported as a voltage against the
++	 * 1.875 V reference. The NTC curve depends on the battery pack, so the
++	 * conversion to temperature is left to the charger/fuel gauge driver.
++	 */
++	[ADC5_BAT_THERM_30K_PU]	= ADC5_CHAN_VOLT("bat_therm_30k_pu", 0,
++					SCALE_HW_CALIB_DEFAULT)
++	[ADC5_BAT_THERM_100K_PU] = ADC5_CHAN_VOLT("bat_therm_100k_pu", 0,
++					SCALE_HW_CALIB_DEFAULT)
++	[ADC5_BAT_THERM_400K_PU] = ADC5_CHAN_VOLT("bat_therm_400k_pu", 0,
++					SCALE_HW_CALIB_DEFAULT)
+ 	[ADC5_AMUX_THM1_100K_PU] = ADC5_CHAN_TEMP("amux_thm1_100k_pu", 0,
+ 					SCALE_HW_CALIB_THERM_100K_PULLUP)
+ 	[ADC5_AMUX_THM2_100K_PU] = ADC5_CHAN_TEMP("amux_thm2_100k_pu", 0,
+-- 
+2.53.0
+

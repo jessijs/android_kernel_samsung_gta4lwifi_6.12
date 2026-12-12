@@ -495,20 +495,33 @@
 			interrupt-names = "usbin-plugin", "wdog-bark";
 			io-channels = <&pmi632_adc ADC5_VBAT_SNS>,
 				      <&pmi632_adc ADC5_USB_IN_V_16>,
-				      <&pmi632_adc ADC5_BAT_THERM_100K_PU>;
+				      <&pmi632_adc ADC5_BAT_THERM_30K_PU>;
 			io-channel-names = "vbat", "usbin_v", "bat_therm";
 		};
 	};
 };
 
-/* Phase 6C: battery thermistor (stock qpnp-qg "batt-therm", ADC_BAT_THERM_PU2) */
+/*
+ * Phase 6C: battery thermistor. Stock T500 qpnp-qg reads "batt-therm" on
+ * BAT_THERM with the 30k pull-up (0x2a, lut-index 1); 100k is kept for
+ * comparison. Both are ratiometric voltages (patch 0005), converted with
+ * the stock NTC table in pmi632_chg_lite.
+ */
 &pmi632_adc {
+	channel@2a {
+		reg = <ADC5_BAT_THERM_30K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "bat_therm_30k";
+	};
+
 	channel@4a {
 		reg = <ADC5_BAT_THERM_100K_PU>;
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
 		qcom,pre-scaling = <1 1>;
-		label = "bat_therm";
+		label = "bat_therm_100k";
 	};
 };
 

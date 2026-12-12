@@ -1,6 +1,6 @@
-From b86907acbe6b981282f933fd06619c6112390905 Mon Sep 17 00:00:00 2001
+From 32b711430232c530f00f40b638710ffc4f4c9e30 Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 23:50:24 -0300
+Date: Sat, 12 Dec 2026 01:59:11 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -11,7 +11,10 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
   input current limit (ICL_STATUS) and USBIN voltage (ADC5)
 - "battery": status (SMB5 BATTERY_CHARGER_STATUS_1 enum, INHIBIT=0),
   health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
-  programmed by the bootloader, temp (ADC5 BAT_THERM) and capacity /
+  programmed by the bootloader, temp (BAT_THERM 30k NTC through the
+  stock table, 25 C if the reading is implausible: NTC open/shorted or
+  outside -20..60 C, so a replacement pack can never trigger Android's
+  over-temperature shutdown) and capacity /
   current_now / charge_counter from a coulomb counter on the QG ADC
   (seeded from the QG PON OCV through the stock 7040 mAh profile, or
   from the SOC kept in the stock QG SDAM slot when close to it,
@@ -28,8 +31,8 @@ call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 787 +++++++++++++++++++++++++
- 3 files changed, 800 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 858 +++++++++++++++++++++++++
+ 3 files changed, 871 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -68,10 +71,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..af1975a
+index 0000000..8b2d020
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,858 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -213,6 +216,8 @@ index 0000000..af1975a
 +	bool dcp_hc;
 +	unsigned int icl_cfg_saved, icl_opts_saved;
 +	int sdam_soc;			/* last SOC written to SDAM */
++	int ntc_mv;			/* last battery NTC reading */
++	bool ntc_warned;
 +};
 +
 +/*
@@ -483,14 +488,77 @@ index 0000000..af1975a
 +	chg->sdam_soc = pct;
 +}
 +
++/*
++ * Battery NTC on BAT_THERM with the 30k pull-up, as stock (qpnp-qg
++ * "batt-therm" = ADC 0x2a, lut-index 1): ratiometric voltage (mV, 1.875 V
++ * reference) to tenths of a degree C, from the stock adcmap_batt_therm_30k_6125
++ * table with Samsung's per-point corrections applied.
++ */
++static const struct { u16 mv; s16 dc; } bat_ntc_30k[] = {
++	{1532, -400}, {1510, -380}, {1486, -360}, {1461, -340}, {1433, -320},
++	{1404, -300}, {1374, -280}, {1342, -260}, {1309, -240}, {1275, -220},
++	{1243, -200}, {1215, -180}, {1173, -160}, {1134, -140}, {1095, -120},
++	{1055, -100}, {1018, -80}, {984, -60}, {946, -40}, {909, -20},
++	{872, 0}, {830, 20}, {787, 40}, {745, 60}, {704, 80},
++	{680, 100}, {651, 120}, {628, 140}, {607, 160}, {587, 180},
++	{568, 200}, {535, 220}, {503, 240}, {473, 260}, {444, 280},
++	{431, 300}, {413, 320}, {398, 340}, {383, 360}, {370, 380},
++	{340, 410}, {325, 440}, {310, 460}, {295, 480}, {285, 490},
++	{274, 510}, {265, 520}, {257, 540}, {249, 560}, {242, 580},
++	{234, 600}, {206, 620}, {193, 640}, {179, 660}, {167, 680},
++	{152, 700}, {144, 720}, {132, 740}, {121, 760}, {111, 780},
++	{100, 800}, {90, 820}, {86, 840}, {81, 860}, {77, 880},
++	{73, 900}, {70, 920}, {66, 940}, {63, 960}, {60, 980},
++};
++
++/* Outside these the NTC is open (no/replaced pack) or shorted */
++#define BAT_NTC_OPEN_MV			1700
++#define BAT_NTC_SHORT_MV		40
++/* Plausible pack temperature range, tenths of C */
++#define BAT_TEMP_MIN_DC			(-200)
++#define BAT_TEMP_MAX_DC			600
++
++static int pmi632_ntc_to_dc(int mv)
++{
++	int i, n = ARRAY_SIZE(bat_ntc_30k);
++
++	if (mv >= bat_ntc_30k[0].mv)
++		return bat_ntc_30k[0].dc;
++	for (i = 1; i < n; i++) {
++		if (mv >= bat_ntc_30k[i].mv) {
++			int x0 = bat_ntc_30k[i - 1].mv, y0 = bat_ntc_30k[i - 1].dc;
++			int x1 = bat_ntc_30k[i].mv, y1 = bat_ntc_30k[i].dc;
++
++			return y0 + (y1 - y0) * (x0 - mv) / (x0 - x1);
++		}
++	}
++	return bat_ntc_30k[n - 1].dc;
++}
++
 +static int pmi632_bat_temp(struct pmi632_chg *chg)
 +{
-+	int mdegc;
++	int uv, mv, dc;
 +
-+	if (chg->bat_therm && iio_read_channel_processed(chg->bat_therm, &mdegc) >= 0 &&
-+	    mdegc > -30000 && mdegc < 90000)
-+		return mdegc / 100;	/* tenths of C */
-+	return 250;
++	if (!chg->bat_therm || iio_read_channel_processed(chg->bat_therm, &uv) < 0)
++		return 250;
++	mv = uv / 1000;
++	chg->ntc_mv = mv;
++	dc = pmi632_ntc_to_dc(mv);
++	/*
++	 * A replacement pack may have another NTC (or none). Android shuts the
++	 * device down above 68 C, so never pass on an implausible value: the
++	 * charger's own JEITA hardware protection keeps working regardless.
++	 */
++	if (mv >= BAT_NTC_OPEN_MV || mv <= BAT_NTC_SHORT_MV ||
++	    dc < BAT_TEMP_MIN_DC || dc > BAT_TEMP_MAX_DC) {
++		if (!chg->ntc_warned) {
++			dev_warn(chg->dev, "battery NTC implausible (%d mV, %d dC), reporting 25 C\n",
++				 mv, dc);
++			chg->ntc_warned = true;
++		}
++		return 250;
++	}
++	return dc;
 +}
 +
 +static enum power_supply_property pmi632_usb_props[] = {
@@ -795,6 +863,12 @@ index 0000000..af1975a
 +	dev_info(dev, "PMI632 SMB5 (status + wdog pet): float %u mV\n", 3600 + stat * 10);
 +	pmi632_pet_wdog(chg);
 +	pmi632_qg_init(chg);
++	if (chg->bat_therm) {
++		int dc = pmi632_bat_temp(chg);
++
++		dev_info(dev, "battery NTC %d mV, %d.%d C\n", chg->ntc_mv,
++			 dc / 10, abs(dc % 10));
++	}
 +	/*
 +	 * What ABL leaves (read on the T500): ICL_OPTIONS = USB51 mode (bit0
 +	 * clear), CFG = 1.5 A, no override after APSD. Use those as the
