@@ -4,7 +4,7 @@ Bring-up of a modern kernel (Android Common Kernel `android16-6.12`) on the
 SM-T500 (Qualcomm SM6115 / Snapdragon 662 "bengal", PM6125, eMMC).
 The stock and current custom kernel is 4.19 (non-GKI, downstream Qualcomm).
 
-**Status:** 🟩 Phase 1 done (minimal boot, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · 🟩 Phase 3 done (MSM DRM display `/dev/dri/card0`, NT36523 panel `1200x2000@60Hz`, DCS backlight, Adreno 610 `/dev/dri/renderD128`, DMA-BUF heaps, **LineageOS 24 / Android 17 UI live on screen** via Mesa3D 26.2.3 Freedreno `FD610` + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0) · 🟩 Phase 4 done (Novatek NT36523 SPI touchscreen, Power / Volume+ / Volume-, smooth linear DCS backlight `scale=linear`, custom kernel `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · 🟩 Phase 5 done (branch `6.12-phase5-wifi-bt`: **🟩 5A Wi-Fi 2.4/5 GHz 802.11ac 433 Mbps 100% DONE & auto-connecting on every boot** via `ath10k_snoc` + `remoteproc_mpss` + `rmtfs`; 🟩 5B Bluetooth: 🟩 radio validated via `hci_probe` (BT 5.1, real MAC via `0xFC14`), 🟩 AIDL HAL `bt-hal-612`, Bluetooth ON in Settings) · ⬜ Phases 6–9
+**Status:** 🟩 Phase 1 done (minimal boot, eMMC, cpufreq, watchdog) · 🟩 Phase 2 done (regulators, USB serial shell, Android init + `/data` + APEX + Zygote + **adb**) · 🟩 Phase 3 done (MSM DRM display `/dev/dri/card0`, NT36523 panel `1200x2000@60Hz`, DCS backlight, Adreno 610 `/dev/dri/renderD128`, DMA-BUF heaps, **LineageOS 24 / Android 17 UI live on screen** via Mesa3D 26.2.3 Freedreno `FD610` + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0) · 🟩 Phase 4 done (Novatek NT36523 SPI touchscreen, Power / Volume+ / Volume-, smooth linear DCS backlight `scale=linear`, custom kernel `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · 🟩 Phase 5 done (branch `6.12-phase5-wifi-bt`: **🟩 5A Wi-Fi 2.4/5 GHz 802.11ac 433 Mbps 100% DONE & auto-connecting on every boot** via `ath10k_snoc` + `remoteproc_mpss` + `rmtfs`; 🟩 5B Bluetooth: 🟩 radio validated via `hci_probe` (BT 5.1, real MAC via `0xFC14`), 🟩 AIDL HAL `bt-hal-612`, Bluetooth ON in Settings) · 🟩 Phase 6 done (PR #7 `c6fe3d1`: PMI632 charger + fuel gauge, 1.55 A wall charging, SOC kept across reboots, RTC, USB-C dual role + OTG, battery temperature, SoC thermal throttling) · ⬜ Phases 7–9
 
 This repository is **not** a full kernel tree. It is an *overlay*:
 
@@ -12,7 +12,7 @@ This repository is **not** a full kernel tree. It is an *overlay*:
 configs/gta4lwifi.fragment      kernel config on top of gki_defconfig
 configs/cmdline-phase1.txt      kernel command line written into boot.img
 dts/qcom/                       device tree for gta4lwifi (on top of upstream sm6115.dtsi)
-patches/                        patches applied to ACK (NT36523 LCE Panda panel + linear backlight + SPI touchscreen)
+patches/                        patches applied to ACK (NT36523 LCE Panda panel + linear backlight + SPI touchscreen, PMI632 charger/fuel gauge, ADC5 battery thermistor channels)
 probe-init/init.c               tiny static /init used by the phase-1 boot image
 scripts/apply_overlay.sh        copies the overlay into an ACK checkout
 scripts/pack.py                 builds boot.img (header v2, stock layout) and dtbo.img
@@ -40,8 +40,8 @@ Reference for hardware details (read-only): the 4.19 tree
 | 2 | Regulators (PM6125 via RPM), USB peripheral (adb), boot Android ramdisk | 🟩 done (run29): regulators + USB serial shell + Android ramdisk + `/data` + APEX + Zygote + **adb** |
 | 3 | Display (MSM DRM + DSI panel driver), backlight, Adreno 610, Android graphics | 🟩 done (runs 32–34 + Phase 3C): DPU + DSI0 + NT36523 (`1200x2000@60Hz`), DCS backlight, Adreno 610 (`FD610`, `devfreq` 320–950 MHz) on `/dev/dri/card0` & `renderD128`, DMA-BUF heaps, **LineageOS 24 (Android 17) fully booted to UI on screen** with Mesa3D 26.2.3 Freedreno (GLES 3.2) + Turnip + `drm_hwcomposer` HWC3 + `minigbm_msm` Gralloc 4.0 |
 | 4 | Touch, buttons, backlight polish | 🟩 done (runs 47–49): Novatek NT36523 SPI touchscreen (`spi0`, Reset GPIO 31, IRQ GPIO 80, RAM-cached FW for fast wake via `drm_panel_follower`), Volume+ (`pm6125_gpios` pin 5 `gpio-keys`) + Power/Volume- (PMIC PON), smooth linear DCS backlight (`BACKLIGHT_SCALE_LINEAR`, min clamp 45), custom `CONFIG_LOCALVERSION="-android16-4k-abT500XXS8CXG3-jersi"`, multi-reboot stability (SM-T500 Wi-Fi has no vibration motor) |
-| 5 | Wi-Fi / BT (WCN3950/3990: `ath10k_snoc` + `remoteproc_mpss` + `hci_qca`) | 🟩 done (`6.12-phase5-wifi-bt`, runs `48674137208` / `48878683741`): **🟩 5A Wi-Fi 100% DONE** (`wlan0` 2.4/5 GHz 802.11ac 433 Mbps, auto-connects on every boot via `rmtfs -P -s` + `/dev/wlan` + `l8/l16/l17/l23` always-on, legacy `cnss-daemon`/`qrtr-ns` disabled); **🟩 5B Bluetooth DONE (own AIDL HAL `bt-hal-612`, real MAC, headset paired & connected)**: `hci0` + `rfkill0` probed on `uart3`, 🟩 radio + FW validated with `hci_probe` (`crbtfw21.tlv` + `crnv21.bin`, BT 5.1, real MAC from `/efs` via `0xFC14`), 🟩 own AIDL HAL `bt-hal-612`: Bluetooth ON in Settings with real MAC (pairing test pending) |
-| 6 | Battery, charging, USB-C / PD (PMI632) | 🟩 done (`6.12-phase6-battery`): 🟩 6A PMI632 ADC5/temp-alarm live (`vbat_sns`, `usb_in_v/i`), hardware charging confirmed on 6.12; 🟩 6B read-only SMB5 charger driver (`pmi632-usb` + `battery` power supplies, Android shows Charging, voltage-based level; DT2W also confirmed working; SMB5 watchdog petted so charging no longer stops after ~2 min); 🟩 6D health HAL reads the new supplies with proper SELinux labels; 🟩 6C fuel gauge: QG coulomb counter with the stock 7040 mAh Lishen profile (real %, `current_now`, `charge_counter`), SOC kept in the stock QG SDAM slot across reboots, 1.55 A input limit on wall chargers (no more "slow charging"); 🟩 PM6125 RTC (read-only, QTI `time_daemon` keeps the offset: correct time at boot without network); 🟩 6A-2 PMI632 Type-C (TCPM, no PD) + dwc3 dual role: device mode (adb/MTP) and OTG host with 5 V VBUS (USB pendrive mounts; vold fstab path pattern fixed in place); 🟩 battery temperature from the BAT_THERM 30k NTC (stock table, implausible readings fall back to 25 °C); 🟩 SoC thermal: TSENS on, CPU clusters throttle at 90/95 °C, GPU throttles, critical shutdown at 110 °C |
+| 5 | Wi-Fi / BT (WCN3950/3990: `ath10k_snoc` + `remoteproc_mpss` + `hci_qca`) | 🟩 done (`6.12-phase5-wifi-bt`, runs `48674137208` / `48878683741`): **🟩 5A Wi-Fi 100% DONE** (`wlan0` 2.4/5 GHz 802.11ac 433 Mbps, auto-connects on every boot via `rmtfs -P -s` + `/dev/wlan` + `l8/l16/l17/l23` always-on, legacy `cnss-daemon`/`qrtr-ns` disabled); **🟩 5B Bluetooth DONE (own AIDL HAL `bt-hal-612`, real MAC, headset paired & connected)**: `hci0` + `rfkill0` probed on `uart3`, 🟩 radio + FW validated with `hci_probe` (`crbtfw21.tlv` + `crnv21.bin`, BT 5.1, real MAC from `/efs` via `0xFC14`), 🟩 own AIDL HAL `bt-hal-612`: Bluetooth ON in Settings with real MAC; merged in PR #6 (`29e3085`) |
+| 6 | Battery, charging, USB-C / PD (PMI632) | 🟩 done (`6.12-phase6-battery`, merged in PR #7 `c6fe3d1`): 🟩 6A PMI632 ADC5/temp-alarm live (`vbat_sns`, `usb_in_v/i`), hardware charging confirmed on 6.12; 🟩 6B read-only SMB5 charger driver (`pmi632-usb` + `battery` power supplies, Android shows Charging, voltage-based level; DT2W also confirmed working; SMB5 watchdog petted so charging no longer stops after ~2 min); 🟩 6D health HAL reads the new supplies with proper SELinux labels; 🟩 6C fuel gauge: QG coulomb counter with the stock 7040 mAh Lishen profile (real %, `current_now`, `charge_counter`), SOC kept in the stock QG SDAM slot across reboots, 1.55 A input limit on wall chargers (no more "slow charging"); 🟩 PM6125 RTC (read-only, QTI `time_daemon` keeps the offset: correct time at boot without network); 🟩 6A-2 PMI632 Type-C (TCPM, no PD) + dwc3 dual role: device mode (adb/MTP) and OTG host with 5 V VBUS (USB pendrive mounts; vold fstab path pattern fixed in place); 🟩 battery temperature from the BAT_THERM 30k NTC (stock table, implausible readings fall back to 25 °C); 🟩 SoC thermal: TSENS on, CPU clusters throttle at 90/95 °C, GPU throttles, critical shutdown at 110 °C |
 | 7 | Audio (ADSP, LPASS, codec) | ⬜ not started |
 | 8 | Cameras, sensors, extras | ⬜ not started |
 | 9 | Tuning and packaging | ⬜ not started |
@@ -51,6 +51,21 @@ OneUI vendor on this tablet was built for a 4.19 downstream kernel (KGSL,
 SDE display, cnss2, audio kernel modules), so each subsystem must either be
 moved to its upstream driver + matching userspace, or have the downstream
 driver ported to 6.12.
+
+## Open items (kernel, before/alongside Phase 7)
+
+Reviewed on 2026-12-12 after the Phase 6 merge. Running kernel: `boot_los24_612_p6th_v1.img`.
+
+| Item | Status | Notes |
+|------|--------|-------|
+| SELinux label for the `pmi632-usb` `wakeupN` nodes | ⬜ | `system_suspend` denials flood dmesg (ring buffer wraps in under 1 min). Needed before going enforcing. |
+| Battery capacity of the non-OEM pack | ⬜ | Fuel gauge uses the stock 7040 mAh Lishen profile. Measure one full cycle and set the real `charge_full` if it is lower. |
+| Black screen once on the first boot of `p6c_v3` | ⬜ | Backlight on, no image; never reproduced. Logs in `C:\k612\phase6\v3_blackscreen`. |
+| `android.hardware.thermal.IThermal` not in VINTF | ⬜ | Kernel thermal works (16 TSENS zones, throttling); Android's thermal API has no HAL. Userspace, low priority. |
+| KernelSU-Next | ⬜ | Not integrated yet (`CONFIG_KPROBES=y` already on). |
+| EROFS | 🟨 | `CONFIG_EROFS_FS=y` already in the kernel; `/vendor`, `/product`, `/odm` are still ext4. Moving them to EROFS is a ROM-side change (EROFS is read-only, so in-place edits would need a rebuild). |
+| ZRAM | ⬜ | `CONFIG_ZRAM=m` but not loaded: `Swap: 0K` on 3 GB RAM (Phase 9). |
+| WebView / Jelly `ashmem` | ⬜ | Chromium sandbox `ashmem` error (Phase 9, maybe Phase 7 for `listAudioPorts`). |
 
 ## Rules
 

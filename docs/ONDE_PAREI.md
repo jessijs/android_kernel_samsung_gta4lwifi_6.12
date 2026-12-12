@@ -1,7 +1,8 @@
-# Kernel 6.12 SM-T500: onde parei (10/12/2026, 22h20 BRT)
+# Kernel 6.12 SM-T500: onde parei (12/12/2026, revisão após a Fase 6)
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
-Branch atual: `6.12-phase5-wifi-bt` (commit `0f5c5c3`, Fase 4 já mergeada em `main` no PR #5 `106ddbd`)
+Branch atual: `main` (Fase 6 mergeada no PR #7 `c6fe3d1`). Fases 1 a 6 concluídas e mergeadas (PRs #1 a #7).
+Kernel gravado no tablet: `boot_los24_612_p6th_v1.img` (SHA-256 `750d73a4…51b1`, CI `48934171783`).
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
 ## Status
@@ -30,14 +31,23 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
   - 🟩 **Passo 5B — Bluetooth CONCLUÍDO (fone DAPON H02D pareado e conectado):**
     - `/sys/class/bluetooth/hci0` + `rfkill0` já subiram no kernel (`uart3`, `qcom,wcn3990-bt`).
     - 🟩 `hci_probe` (commit `5274f81`): `HCI_CHANNEL_USER` ok, `qca/crbtfw21.tlv` + `crnv21.bin` carregados, BT 5.1, MAC real de `/efs/bluetooth/bt_addr` gravado via vendor `0xFC14` (NVM traz MAC falso).
-    - 🟩 **HAL AIDL próprio `bt-hal-612` instalado (11/12, CI `48878683741`):** Bluetooth LIGADO nas Configurações com o MAC real, ciclo desliga/liga ok. Binário em `/data/vendor/firmware_612/bt-hal-612`; `.rc` do BT e `manifest.xml` editados in-place (0 inodes, via mapeamento dm rw temporário do `vendor`; backups em `C:\k612\lineage24\rc_baks\bt_5b\`). Falta testar pareamento.
+    - 🟩 **HAL AIDL próprio `bt-hal-612` instalado (11/12, CI `48878683741`):** Bluetooth LIGADO nas Configurações com o MAC real, ciclo desliga/liga ok. Binário em `/data/vendor/firmware_612/bt-hal-612`; `.rc` do BT e `manifest.xml` editados in-place (0 inodes, via mapeamento dm rw temporário do `vendor`; backups em `C:\k612\lineage24\rc_baks\bt_5b\`). Pareamento testado: fone DAPON H02D pareado e conectado (o som depende da Fase 7). PR #6 `29e3085`.
     - (histórico) Faltava o HAL AIDL padrão (`android.hardware.bluetooth.IBluetoothHci/default`; o Android 17 tenta AIDL antes do HIDL 1.0). Texto anterior: falta testar o rádio `hci0` (`HCI_CHANNEL_USER` carregando `qca/crbtfw21.tlv` + `crnv21.bin`) e compilar/instalar HAL Bluetooth mainline `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`, já no `/vendor/etc/vintf/manifest.xml`).
-- 🟩 Fase 6 (branch `6.12-phase6-battery`): 🟩 6A PMI632 no DT (`a0e9a9f`, CI `48882825907`): ADC lendo `vbat_sns`/`usb_in_v`/`usb_in_i`, hardware carrega no 6.12 (VBAT cai sem cabo e sobe com cabo). 🟩 6B carregador SMB5 só leitura (`pmi632_chg_lite`, patch 0004, CI `48891762928`): Android mostra Carregando e nível estimado pela tensão. Toque duplo para acordar (DT2W) confirmado funcionando no 6.12. Correção: o driver alimenta o watchdog do SMB5 (sem isso a carga parava em ~2 min), commit `566829b`, CI `48914774858`. 🟩 6D: rótulos SELinux do `battery`/`pmi632-usb` no `vendor_sepolicy.cil` + `precompiled_sepolicy` recompilado no tablet, 0 negações do health HAL. 🟩 6C medidor de bateria (contador de carga do QG com o perfil stock Lishen 7040 mAh, commit `edcec6b`, CI `48917467170`): % real, `current_now`, `charge_counter`. Carga rápida na tomada: limite de entrada 1,55 A quando o carregador é DCP, 500 mA no PC (commit `702a0f7`, CI `48920539542`). % guardada na SDAM do QG entre reboots (commit `9e71921`, CI `48921875690`, boot `p6c_v3` gravado). 🟩 RTC do PM6125 (commit `2ba7076`, CI `48926475277`, boot `p6r_v1` gravado): `/dev/rtc0` ativo, `time_daemon` guarda a diferença, hora certa no boot mesmo sem Wi-Fi. 🟩 6A-2 Type-C + OTG (commit `ae12feb`, CI `48928963769`, boot `p6t_v1` gravado): porta Type-C em modo duplo, adb/MTP no PC, pendrive monta pelo OTG (regra do vold no `/vendor/etc/fstab.emmc` trocada de `*.ssusb/*.dwc3` para `*/*.dwc3`). 🟩 Temperatura da bateria pelo termistor (patch 0005 + tabela do stock, commit `9655595`) e proteção térmica do SoC (TSENS + redução de frequência da CPU/GPU, desligamento a 110 °C, commit `8bf604c`), boot `p6th_v1` gravado: bateria 26,2 °C, CPU 44–46 °C. Fica para depois: rótulo SELinux dos nós `wakeupN` do `pmi632-usb`.
+- 🟩 Fase 6 CONCLUÍDA em 12/12 e mergeada na `main` (PR #7 `c6fe3d1`, branch `6.12-phase6-battery`): 🟩 6A PMI632 no DT (`a0e9a9f`, CI `48882825907`): ADC lendo `vbat_sns`/`usb_in_v`/`usb_in_i`, hardware carrega no 6.12 (VBAT cai sem cabo e sobe com cabo). 🟩 6B carregador SMB5 só leitura (`pmi632_chg_lite`, patch 0004, CI `48891762928`): Android mostra Carregando e nível estimado pela tensão. Toque duplo para acordar (DT2W) confirmado funcionando no 6.12. Correção: o driver alimenta o watchdog do SMB5 (sem isso a carga parava em ~2 min), commit `566829b`, CI `48914774858`. 🟩 6D: rótulos SELinux do `battery`/`pmi632-usb` no `vendor_sepolicy.cil` + `precompiled_sepolicy` recompilado no tablet, 0 negações do health HAL. 🟩 6C medidor de bateria (contador de carga do QG com o perfil stock Lishen 7040 mAh, commit `edcec6b`, CI `48917467170`): % real, `current_now`, `charge_counter`. Carga rápida na tomada: limite de entrada 1,55 A quando o carregador é DCP, 500 mA no PC (commit `702a0f7`, CI `48920539542`). % guardada na SDAM do QG entre reboots (commit `9e71921`, CI `48921875690`, boot `p6c_v3` gravado). 🟩 RTC do PM6125 (commit `2ba7076`, CI `48926475277`, boot `p6r_v1` gravado): `/dev/rtc0` ativo, `time_daemon` guarda a diferença, hora certa no boot mesmo sem Wi-Fi. 🟩 6A-2 Type-C + OTG (commit `ae12feb`, CI `48928963769`, boot `p6t_v1` gravado): porta Type-C em modo duplo, adb/MTP no PC, pendrive monta pelo OTG (regra do vold no `/vendor/etc/fstab.emmc` trocada de `*.ssusb/*.dwc3` para `*/*.dwc3`). 🟩 Temperatura da bateria pelo termistor (patch 0005 + tabela do stock, commit `9655595`) e proteção térmica do SoC (TSENS + redução de frequência da CPU/GPU, desligamento a 110 °C, commit `8bf604c`), boot `p6th_v1` gravado: bateria 26,2 °C, CPU 44–46 °C. Fica para depois: rótulo SELinux dos nós `wakeupN` do `pmi632-usb`.
 - ⬜ Fases 7 a 9 (áudio, câmeras/sensores [acelerômetro/rotação], tuning fino/ZRAM/empacotamento).
 
+## Pendências do kernel (revisão de 12/12)
+- ⬜ Rótulo SELinux dos nós `wakeupN` do `pmi632-usb` (negação do `system_suspend` lota o dmesg em menos de 1 min; necessário antes de rodar enforcing).
+- ⬜ Capacidade real da bateria (a do tablet não é OEM): medir um ciclo completo e ajustar o `charge_full` se for menor que 7040 mAh.
+- ⬜ Tela preta uma única vez no 1º boot da `p6c_v3` (luz acesa, sem imagem), nunca mais repetiu. Logs em `C:\k612\phase6\v3_blackscreen`.
+- ⬜ HAL `android.hardware.thermal.IThermal` não declarado no VINTF (a proteção térmica do kernel funciona; só a API térmica do Android fica sem HAL).
+- ⬜ KernelSU-Next: ainda não integrado (`CONFIG_KPROBES=y` já ligado).
+- 🟨 EROFS: `CONFIG_EROFS_FS=y` já está no kernel; `/vendor`, `/product` e `/odm` continuam ext4. Converter é mudança na ROM (EROFS é só leitura, então edições in-place exigiriam reconstruir a imagem).
+- ⬜ ZRAM: `CONFIG_ZRAM=m` mas sem swap (`Swap: 0K`), fica para a Fase 9.
+
 ## Próximo passo
-1. Testar `hci0` (Bluetooth) com um pequeno `hci_probe` no `build-phase5-daemons.yml` e compilar/instalar o HAL `btlinux` (`android.hardware.bluetooth@1.0::IBluetoothHci/default`) para o Bluetooth funcionar nas Configurações do LineageOS 24.
-2. Commitar documentação, abrir e fazer merge do PR da Fase 5 (`6.12-phase5-wifi-bt` → `main`), depois avançar para Fase 6 (Bateria/Carregamento).
+1. Fechar as pendências do kernel acima que o Joao escolher.
+2. Fase 7 (áudio: ADSP, LPASS, codec), também resolve o `AudioManager: listAudioPorts failed` do WebView/Jelly.
 
 ## Pontos de atenção novos
 - **`adb root` está ativo** nas Opções do desenvolvedor do LineageOS: dá para gravar `boot.img` direto em `/dev/block/bootdevice/by-name/boot` sem ir ao Recovery!
@@ -46,5 +56,5 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 
 ## Pontos de atenção
 - `ramoops@71300000` usa `ecc-size = <16>` e `mem-type = <0>` (write-combine, evitando Alignment Fault em `/dev/pmsg0`). O `probe-init` copia `/sys/fs/pstore/*` para `cache:/k612/pstore_*.log` a cada boot 6.12.
-- `persist.sys.usb.config` no tablet está em `adb` puro (backup `mtp,adb` em `C:\k612\run29\persistent_properties.bak`) até o display/MTP subir na Fase 3.
+- MTP + adb funcionando desde a Fase 6 (Type-C em modo duplo). Backup antigo do `persist.sys.usb.config` em `C:\k612\run29\persistent_properties.bak`.
 - Para voltar ao normal: gravar `boot_backup.img` e `dtbo_backup.img` (backups em `C:\k612`).

@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (MSM DRM display, NT36523 panel, DCS backlight, Adreno 610, DMA-BUF heaps, **LineageOS 24 / Android 17 UI rendered on screen** via Mesa3D 26.2.3 Freedreno + `drm_hwcomposer` HWC3 + `minigbm_msm`) · 🟩 Phase 4 (Novatek NT36523 SPI touchscreen, Volume+ / Volume- / Power, smooth linear DCS backlight, `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · 🟩 Phase 5 (`6.12-phase5-wifi-bt`: 🟩 5B Bluetooth DONE (own AIDL HAL `bt-hal-612`, real MAC, headset paired & connected); **Wi-Fi 2.4/5 GHz 11ac working live**, BT `hci0` probed; todo: boot auto-start + `btlinux` HAL) · ⬜ Phases 6–9
+**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (MSM DRM display, NT36523 panel, DCS backlight, Adreno 610, DMA-BUF heaps, **LineageOS 24 / Android 17 UI rendered on screen** via Mesa3D 26.2.3 Freedreno + `drm_hwcomposer` HWC3 + `minigbm_msm`) · 🟩 Phase 4 (Novatek NT36523 SPI touchscreen, Volume+ / Volume- / Power, smooth linear DCS backlight, `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · 🟩 Phase 5 (`6.12-phase5-wifi-bt`: 🟩 5B Bluetooth DONE (own AIDL HAL `bt-hal-612`, real MAC, headset paired & connected); **Wi-Fi 2.4/5 GHz 11ac auto-connecting on every boot**; PR #6) · 🟩 Phase 6 (`6.12-phase6-battery`: PMI632 charger + fuel gauge, RTC, USB-C + OTG, battery temperature, SoC thermal; PR #7 `c6fe3d1`) · ⬜ Phases 7–9
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -98,7 +98,7 @@ Headset test (2026-12-11): DAPON H02D bonded (BR/EDR, 16-byte encryption), ACL u
 
 Phase 5 merged in PR #6 (`29e3085`).
 
-## 🟩 Phase 6: battery, charging & USB-C — PMI632 (DONE, branch `6.12-phase6-battery`)
+## 🟩 Phase 6: battery, charging & USB-C — PMI632 (DONE 2026-12-12, branch `6.12-phase6-battery`, merged in PR #7 `c6fe3d1`)
 
 | Build (run) | Result | Evidence | Fix in next build |
 |------:|--------|----------|-------------------|
