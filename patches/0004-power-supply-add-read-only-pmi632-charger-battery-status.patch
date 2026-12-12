@@ -1,6 +1,6 @@
-From 8af27065aedbe421f493f0c8ef635b31c7c6dd65 Mon Sep 17 00:00:00 2001
+From 69d01db4eab5d2c787dc35f2ab5a8c6a26c23203 Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 23:07:23 -0300
+Date: Fri, 11 Dec 2026 23:39:13 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -17,23 +17,25 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
   resynced on the QG sleep OCV)
 
 The driver never changes charge parameters; charging keeps running
-on the bootloader settings. The only register written is the SMB5
-bark/bite watchdog pet (MISC 0x43): ABL arms it with "bite disables
-charging", so it is petted from the wdog-bark IRQ (as downstream
-qpnp-smb5 does) and from the 30 s poll. usbin-plugin IRQ plus the poll
+on the bootloader settings. Registers written: the SMB5 bark/bite
+watchdog pet (MISC 0x43), since ABL arms it with "bite disables
+charging" (petted from the wdog-bark IRQ, as downstream qpnp-smb5
+does, and from the poll); and, when APSD reports a wall charger (DCP),
+the USBIN input limit in high-current mode at the stock 1.55 A with
+AICL still on, restored to the ABL USB 2.0 auto mode on unplug. usbin-plugin IRQ plus the poll
 call power_supply_changed().
 ---
- drivers/power/supply/Kconfig           |  11 +
+ drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 669 +++++++++++++++++++++++++
- 3 files changed, 681 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 739 +++++++++++++++++++++++++
+ 3 files changed, 752 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
-index bcfa63f..e867937 100644
+index bcfa63f..e65eae5 100644
 --- a/drivers/power/supply/Kconfig
 +++ b/drivers/power/supply/Kconfig
-@@ -999,6 +999,17 @@ config BATTERY_UG3105
+@@ -999,6 +999,18 @@ config BATTERY_UG3105
  	  device is off or suspended, the functionality of this driver is
  	  limited to reporting capacity only.
  
@@ -45,8 +47,9 @@ index bcfa63f..e867937 100644
 +	help
 +	  Read-only power_supply driver for the SMB5 charger block of the
 +	  Qualcomm PMI632 PMIC, as used on the Samsung Galaxy Tab A7 10.4
-+	  (SM-T500). It reports USB input and battery status to userspace
-+	  and never changes charger settings programmed by the bootloader.
++	  (SM-T500). It reports USB input and battery status to userspace,
++	  keeps the bootloader charge voltage/current, pets the charger
++	  watchdog and raises the input limit to 1.55 A on wall chargers.
 +
  config CHARGER_QCOM_SMB2
  	tristate "Qualcomm PMI8998 PMIC charger driver"
@@ -64,10 +67,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..3f2eb41
+index 0000000..2a26722
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,669 @@
+@@ -0,0 +1,739 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -142,6 +145,14 @@ index 0000000..3f2eb41
 +#define SDP_CHARGER_BIT			BIT(0)
 +#define USBIN_INT_RT_STS		(USBIN_BASE + 0x10)
 +#define USBIN_PLUGIN_RT_STS_BIT		BIT(4)
++#define CMD_ICL_OVERRIDE		(USBIN_BASE + 0x42)
++#define ICL_OVERRIDE_BIT		BIT(0)
++#define USBIN_LOAD_CFG			(USBIN_BASE + 0x65)
++#define ICL_OVERRIDE_AFTER_APSD_BIT	BIT(4)
++#define USBIN_ICL_OPTIONS		(USBIN_BASE + 0x66)
++#define USBIN_MODE_CHG_BIT		BIT(0)
++#define USBIN_CURRENT_LIMIT_CFG		(USBIN_BASE + 0x70)
++#define DCP_ICL_UA			1550000	/* stock qcom,usb-icl-ua */
 +
 +#define MISC_BASE			0x1600
 +#define BARK_BITE_WDOG_PET		(MISC_BASE + 0x43)
@@ -188,6 +199,9 @@ index 0000000..3f2eb41
 +	int ibat_ua;			/* >0 discharging (QG sign) */
 +	u16 last_good_ocv;
 +	ktime_t last_ts;
++	/* wall charger input current limit */
++	bool dcp_hc;
++	unsigned int icl_cfg_saved, icl_opts_saved;
 +};
 +
 +/*
@@ -606,6 +620,55 @@ index 0000000..3f2eb41
 +		dev_err_ratelimited(chg->dev, "watchdog pet failed: %d\n", rc);
 +}
 +
++/*
++ * The SMB5 does not raise the input current limit on its own for a wall
++ * charger: the stock driver puts the input in high-current mode with the ICL
++ * taken from USBIN_CURRENT_LIMIT_CFG (1.55 A) once APSD reports DCP, with the
++ * chip's AICL still enabled. Do the same, and hand control back to the
++ * hardware (USB 2.0 500 mA auto mode) on unplug, so a PC port never sees the
++ * high-current setting.
++ */
++static void pmi632_update_icl(struct pmi632_chg *chg, int online)
++{
++	unsigned int apsd;
++	bool dcp = false;
++	int rc;
++
++	if (online && !pmi632_read(chg, APSD_RESULT_STATUS, &apsd))
++		dcp = !(apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) &&
++		      (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
++
++	if (dcp == chg->dcp_hc)
++		return;
++
++	if (dcp) {
++		rc = regmap_write(chg->regmap, USBIN_CURRENT_LIMIT_CFG,
++				  DCP_ICL_UA / STEP_50MA);
++		rc = rc ?: regmap_update_bits(chg->regmap, USBIN_ICL_OPTIONS,
++					      USBIN_MODE_CHG_BIT, USBIN_MODE_CHG_BIT);
++		rc = rc ?: regmap_update_bits(chg->regmap, CMD_ICL_OVERRIDE,
++					      ICL_OVERRIDE_BIT, 0);
++		rc = rc ?: regmap_update_bits(chg->regmap, USBIN_LOAD_CFG,
++					      ICL_OVERRIDE_AFTER_APSD_BIT,
++					      ICL_OVERRIDE_AFTER_APSD_BIT);
++	} else {
++		rc = regmap_update_bits(chg->regmap, USBIN_LOAD_CFG,
++					ICL_OVERRIDE_AFTER_APSD_BIT, 0);
++		rc = rc ?: regmap_update_bits(chg->regmap, USBIN_ICL_OPTIONS,
++					      USBIN_MODE_CHG_BIT,
++					      chg->icl_opts_saved & USBIN_MODE_CHG_BIT);
++		rc = rc ?: regmap_write(chg->regmap, USBIN_CURRENT_LIMIT_CFG,
++					chg->icl_cfg_saved);
++	}
++	if (rc) {
++		dev_err_ratelimited(chg->dev, "ICL update failed: %d\n", rc);
++		return;
++	}
++	chg->dcp_hc = dcp;
++	dev_info(chg->dev, "input current limit: %s\n",
++		 dcp ? "wall charger, 1550 mA (HC mode)" : "hardware auto");
++}
++
 +static void pmi632_work(struct work_struct *work)
 +{
 +	struct pmi632_chg *chg = container_of(work, struct pmi632_chg, work.work);
@@ -614,6 +677,7 @@ index 0000000..3f2eb41
 +	pmi632_pet_wdog(chg);
 +
 +	online = pmi632_usb_online(chg);
++	pmi632_update_icl(chg, online);
 +	status = pmi632_bat_status(chg);
 +	pmi632_qg_update(chg, status);
 +	cap = pmi632_capacity(chg);
@@ -682,6 +746,15 @@ index 0000000..3f2eb41
 +	dev_info(dev, "PMI632 SMB5 (status + wdog pet): float %u mV\n", 3600 + stat * 10);
 +	pmi632_pet_wdog(chg);
 +	pmi632_qg_init(chg);
++	/*
++	 * What ABL leaves (read on the T500): ICL_OPTIONS = USB51 mode (bit0
++	 * clear), CFG = 1.5 A, no override after APSD. Use those as the
++	 * "hardware auto" state, and force it on the first poll unless a wall
++	 * charger is present, in case a previous boot left HC mode behind.
++	 */
++	chg->icl_cfg_saved = 1500000 / STEP_50MA;
++	chg->icl_opts_saved = 0;
++	chg->dcp_hc = true;
 +
 +	cfg.drv_data = chg;
 +	cfg.fwnode = dev_fwnode(dev);
