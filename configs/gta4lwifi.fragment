@@ -221,9 +221,8 @@ CONFIG_ZSMALLOC=y
 CONFIG_ZRAM=y
 CONFIG_QCOM_STATS=y
 
-# Audit 12/12: /dev/ashmem. In android16-6.12 ashmem only exists as the Rust
-# driver; the Chromium/WebView renderer sandbox cannot readlink its memfds
+# Audit 12/12: /dev/ashmem. In this ACK CONFIG_ASHMEM is the Rust driver
+# (no ASHMEM_RUST/ASHMEM_C symbols); the WebView renderer sandbox cannot readlink its memfds
 # and falls back to /dev/ashmem ("Unable to stat ashmem device").
 CONFIG_RUST=y
 CONFIG_ASHMEM=y
-CONFIG_ASHMEM_RUST=y
