@@ -1,0 +1,41 @@
+name: Build Phase 7 audio test tools (static tinyalsa)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase7-tools.yml" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install ARM64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu git >/dev/null
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Build static tinymix / tinyplay / tinypcminfo / tinycap
+        run: |
+          git clone --depth 1 https://github.com/tinyalsa/tinyalsa.git
+          cd tinyalsa
+          mkdir -p out ../dist
+          for f in src/pcm.c src/pcm_hw.c src/pcm_plugin.c src/mixer.c src/mixer_hw.c src/mixer_plugin.c src/snd_card_plugin.c src/limits.c; do
+            [ -f "$f" ] || continue
+            aarch64-linux-gnu-gcc -O2 -Wall -Iinclude -DTINYALSA_USES_PLUGINS=0 -c "$f" -o "out/$(basename "$f" .c).o"
+          done
+          aarch64-linux-gnu-ar rcs out/libtinyalsa.a out/*.o
+          for t in tinymix tinyplay tinypcminfo tinycap; do
+            aarch64-linux-gnu-gcc -O2 -Wall -static -Iinclude utils/$t.c out/libtinyalsa.a -ldl -o ../dist/$t
+            aarch64-linux-gnu-strip ../dist/$t
+          done
+          cd ..
+          file dist/*
+          sha256sum dist/*
+
+      - name: Upload tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase7-tools
+          path: dist/*
