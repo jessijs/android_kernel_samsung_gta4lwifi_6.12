@@ -852,6 +852,17 @@
 	status = "okay";
 };
 
+/*
+ * Phase 7: audio. The ADSP runs the stock (APR / Elite) firmware; the APR
+ * services (q6core, q6afe, q6asm, q6adm) come from sm6115.dtsi (patch 0006,
+ * mainline backport). The protection-domain lookup is answered by the vendor
+ * pd-mapper.
+ */
+&remoteproc_adsp {
+	firmware-name = "adsp.mdt";
+	status = "okay";
+};
+
 &wifi {
 	vdd-0.8-cx-mx-supply = <&pm6125_l8>;
 	vdd-1.8-xo-supply = <&pm6125_l16>;
