@@ -2,7 +2,7 @@
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
 Branch atual: `main` (Fase 6 mergeada no PR #7 `c6fe3d1`). Fases 1 a 6 concluídas e mergeadas (PRs #1 a #7).
-Kernel gravado no tablet: `boot_los24_612_p6th_v1.img` (SHA-256 `750d73a4…51b1`, CI `48934171783`).
+Kernel gravado no tablet: `boot_los24_612_audit_v3.img` (SHA-256 `ed07eb21…b5f8`, CI `49009713618`, branch `claude/project-thread-ieiomj`). Kernel anterior: `boot_los24_612_p6th_v1.img`.
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
 ## Status
@@ -43,7 +43,17 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 - ⬜ HAL `android.hardware.thermal.IThermal` não declarado no VINTF (a proteção térmica do kernel funciona; só a API térmica do Android fica sem HAL).
 - ⬜ KernelSU-Next: ainda não integrado (`CONFIG_KPROBES=y` já ligado).
 - 🟨 EROFS: `CONFIG_EROFS_FS=y` já está no kernel; `/vendor`, `/product` e `/odm` continuam ext4. Converter é mudança na ROM (EROFS é só leitura, então edições in-place exigiriam reconstruir a imagem).
-- ⬜ ZRAM: `CONFIG_ZRAM=m` mas sem swap (`Swap: 0K`), fica para a Fase 9.
+- 🟩 ZRAM: `CONFIG_ZRAM=y` (auditoria), swap de 2 GB ativo.
+
+## Auditoria de atalhos (12/12, branch `claude/project-thread-ieiomj`)
+- 🟩 Temperatura da bateria: só NTC aberto/em curto vira 25 °C; leituras reais acima de 60 °C chegam ao Android.
+- 🟩 Barramento: `CONFIG_QCOM_ICC_BWMON=y`, `sync_state` do interconnect concluído.
+- 🟩 Banda da GPU: caminho `gfx-mem` + `opp-peak-kBps` (sem isso a DDR ficava no mínimo e a interface travava no audit_v1).
+- 🟩 `/dev/ashmem`: Rust ligado no CI (`CONFIG_ASHMEM` é o driver Rust); Jelly abre páginas.
+- 🟨 Sono profundo: `CONFIG_QCOM_STATS=y`; falta a medição de uma noite sem cabo e o teste sem `clk_ignore_unused pd_ignore_unused`.
+- ⬜ PIN e chaves apagados a cada boot: o gatekeeper da Samsung precisa do TrustZone (qseecom), que não existe no 6.12. Plano: gatekeeper em software próprio. Adiado para depois da Fase 7.
+- ⬜ Restantes: rails do Wi-Fi sempre ligados, wake do watchdog do carregador, `cgroup_disable=memory`, firmware em `/data`, `/vendor` editado no lugar.
+- Gravação: o Claude Code no PC bloqueia `dd` na partição boot; gravar com `adb root` + `adb shell dd` (não existe `su`).
 
 ## Próximo passo
 1. Fechar as pendências do kernel acima que o Joao escolher.

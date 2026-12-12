@@ -118,3 +118,15 @@ Phase 5 merged in PR #6 (`29e3085`).
 | 40 (`48934171783`) | ✅ **SoC thermal protection** | Commit `8bf604c`. `CONFIG_QCOM_TSENS` was off: no CPU/GPU temperature, no throttling. Now 16 TSENS zones; `#cooling-cells` on the CPUs and cooling maps for the 7 CPU zones (cluster throttling at 90/95 °C via cpufreq-hw, step_wise), GPU zone throttles the GPU (devfreq), critical shutdown at 110 °C. Boot `p6th_v1` (SHA-256 `750d73a4…51b1`): battery 26.2 °C (NTC 0.47 V) at 26–27 °C room, CPU 44–46 °C, GPU 42 °C, no throttling at idle. | — |
 | 6D (no kernel build) | ✅ **Health HAL reads the supplies with proper SELinux labels** | 2 `genfscon` in `vendor_sepolicy.cil` (`battery` → `vendor_sysfs_battery_supply`, `pmi632-usb` → `vendor_sysfs_usb_supply`); `/odm/etc/selinux/precompiled_sepolicy` rebuilt with the tablet's own `secilc` (command verified to reproduce the original byte for byte). Both files edited in place through temporary dm rw mappings. 0 `hal_health` denials. Leftover: `system_suspend` reading `pmi632-usb/wakeupN/name`. | Label the psy wakeup nodes when going enforcing. |
 
+## 🟨 Audit: shortcuts review before Phase 7 (2026-12-12, branch `claude/project-thread-ieiomj`)
+
+Review of the DTS, patches, config and cmdline against upstream `sm6115.dtsi` and the running boot image. Fixes so far:
+
+| Build (run) | Result | Evidence | Next |
+|------:|--------|----------|------|
+| audit_v1 (`48992402162`, commit `7b8d437`) | 🟨 **Fixes in, UI very slow** | Battery temperature: only an open/shorted NTC falls back to 25 °C (real readings above 60 °C reach Android). `CONFIG_QCOM_ICC_BWMON=y`: `1b8e300.pmu` bound, all 8 `sync_state` devices synced (was `sync_state() pending due to 1b8e300.pmu` on every boot). `CONFIG_ZRAM/ZSMALLOC=y`: 2 GB `zram0` active. `CONFIG_QCOM_STATS=y`: `vmin`/`vlow` counters. But with the interconnect synced DDR fell to the display vote: memcpy 0.6–0.9 GB/s (3.3 GB/s with a manual 6 GB/s vote), GPU pinned at 950 MHz. | GPU bandwidth vote |
+| audit_v2 (`49005518979`, commit `684dd15`) | 🟩 **GPU votes DDR bandwidth** | `sm6115.dtsi` has no GPU interconnect path: added `gfx-mem` (`MASTER_GRAPHICS_3D` → `SLAVE_EBI_CH0`) and `opp-peak-kBps` per OPP (A702 table from `agatti.dtsi`). Scrolling: GPU 950 MHz votes 6.88 GB/s; idle: 320 MHz, vote 0. memcpy ~2.6 GB/s. Smoothness same as before (Joao). | ashmem |
+| audit_v3 (`49009713618`, commits `18d9f60`, `1abcde8`) | 🟩 **`/dev/ashmem` back, Jelly loads pages** | In this ACK ashmem only exists as the Rust driver (`CONFIG_ASHMEM`); Rust was off since Phase 1. CI now installs rustc 1.85.0 + bindgen 0.69.5. `/dev/ashmem` (10,259) present; WebView `Unable to stat ashmem device` gone (was 1,109 lines/s); google.com renders in Jelly. | Overnight drain measurement |
+
+Still open: ⬜ deep sleep measurement (unplugged night, `qcom_stats`), then try dropping `clk_ignore_unused pd_ignore_unused`; ⬜ lock screen PIN/keys (Samsung gatekeeper needs QSEECom/TZ, plan: own software gatekeeper HAL, deferred until after Phase 7); ⬜ WCN rails always-on, charger watchdog wake, `cgroup_disable=memory`, firmware on `/data`, `/vendor` edited in place.
+

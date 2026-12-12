@@ -54,7 +54,7 @@ driver ported to 6.12.
 
 ## Open items (kernel, before/alongside Phase 7)
 
-Reviewed on 2026-12-12 after the Phase 6 merge. Running kernel: `boot_los24_612_p6th_v1.img`.
+Reviewed on 2026-12-12 after the Phase 6 merge, then audited for shortcuts (branch `claude/project-thread-ieiomj`, see the Audit section in [docs/HISTORY.md](docs/HISTORY.md)). Running kernel: `boot_los24_612_audit_v3.img`.
 
 | Item | Status | Notes |
 |------|--------|-------|
@@ -64,8 +64,13 @@ Reviewed on 2026-12-12 after the Phase 6 merge. Running kernel: `boot_los24_612_
 | `android.hardware.thermal.IThermal` not in VINTF | ⬜ | Kernel thermal works (16 TSENS zones, throttling); Android's thermal API has no HAL. Userspace, low priority. |
 | KernelSU-Next | ⬜ | Not integrated yet (`CONFIG_KPROBES=y` already on). |
 | EROFS | 🟨 | `CONFIG_EROFS_FS=y` already in the kernel; `/vendor`, `/product`, `/odm` are still ext4. Moving them to EROFS is a ROM-side change (EROFS is read-only, so in-place edits would need a rebuild). |
-| ZRAM | ⬜ | `CONFIG_ZRAM=m` but not loaded: `Swap: 0K` on 3 GB RAM (Phase 9). |
-| WebView / Jelly `ashmem` | ⬜ | Chromium sandbox `ashmem` error (Phase 9, maybe Phase 7 for `listAudioPorts`). |
+| ZRAM | 🟩 | `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y` (audit): LineageOS turns on a 2 GB `zram0` swap by itself. |
+| WebView / Jelly `ashmem` | 🟩 | Audit: `CONFIG_RUST=y` + `CONFIG_ASHMEM=y` (the Rust driver in this ACK; CI installs rustc 1.85 + bindgen 0.69.5). `/dev/ashmem` back, Jelly loads pages. The `listAudioPorts` loop is Phase 7. |
+| Interconnect stuck at boot votes | 🟩 | Audit: `CONFIG_QCOM_ICC_BWMON=y` lets `sync_state` finish; GPU got a `gfx-mem` path with `opp-peak-kBps` (DDR fell to the minimum without it). |
+| Battery temperature above 60 °C reported as 25 °C | 🟩 | Audit: only an open/shorted NTC falls back to 25 °C now. |
+| Deep sleep drain | 🟨 | `CONFIG_QCOM_STATS=y` (vmin/vlow counters). Overnight unplugged measurement pending; then test without `clk_ignore_unused pd_ignore_unused`. |
+| Lock screen PIN and keys wiped every boot | ⬜ | `z_softkm_clean.sh` hides that the Samsung gatekeeper (`gatekeeper.mdfpp.so`) needs QSEECom/TZ, which 6.12 lacks. Plan: own software gatekeeper HAL. Deferred until after Phase 7. |
+| WCN rails always-on, charger wdog wake, `cgroup_disable=memory`, firmware on `/data`, `/vendor` edited in place | ⬜ | Remaining audit items, see `AUDITORIA_ATALHOS.md` in the project files. |
 
 ## Rules
 
