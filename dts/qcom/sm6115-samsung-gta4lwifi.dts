@@ -70,6 +70,54 @@
 		};
 	};
 
+	sound {
+		compatible = "samsung,gta4lwifi-sndcard", "qcom,sm8250-sndcard";
+		model = "gta4lwifi";
+		pinctrl-0 = <&lpi_i2s1_active>;
+		pinctrl-names = "default";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&spk_ltop>, <&spk_lbtm>,
+					    <&spk_rtop>, <&spk_rbtm>;
+			};
+		};
+	};
+
 	reserved-memory {
 		/* stock: Samsung debug/log carve-outs, keep them untouched */
 		ss_plog@71100000 {
@@ -861,6 +909,85 @@
 &remoteproc_adsp {
 	firmware-name = "adsp.mdt";
 	status = "okay";
+};
+
+/*
+ * Phase 7B: the four speakers. Each one has a FourSemi FS18xx amplifier on
+ * QUP SE1 I2C; all four share the LPASS primary MI2S (SD0 = playback).
+ * Names follow the stock tuning file (L/R TOP/BTM). The left/right split
+ * is the stock boot default (rotation 270: both "BTM" amplifiers on the
+ * left channel).
+ */
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	spk_rtop: amplifier@34 {
+		compatible = "foursemi,fs1818";
+		reg = <0x34>;
+		foursemi,channel = "right";
+		sound-name-prefix = "RTOP";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_ltop: amplifier@35 {
+		compatible = "foursemi,fs1818";
+		reg = <0x35>;
+		foursemi,channel = "right";
+		sound-name-prefix = "LTOP";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_lbtm: amplifier@36 {
+		compatible = "foursemi,fs1818";
+		reg = <0x36>;
+		foursemi,channel = "left";
+		sound-name-prefix = "LBTM";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_rbtm: amplifier@37 {
+		compatible = "foursemi,fs1818";
+		reg = <0x37>;
+		foursemi,channel = "left";
+		sound-name-prefix = "RBTM";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&lpass_tlmm {
+	lpi_i2s1_active: lpi-i2s1-active-state {
+		sck-pins {
+			pins = "gpio6";
+			function = "i2s1_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		ws-pins {
+			pins = "gpio7";
+			function = "i2s1_ws";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio8", "gpio9";
+			function = "i2s1_data";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+};
+
+/* PRIMARY MI2S: SD0 carries the speaker stream */
+&q6afedai {
+	dai@16 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
 };
 
 &wifi {

@@ -1,0 +1,1338 @@
+From: jessijs
+Subject: [PATCH] ASoC: codecs: add FourSemi FS18xx smart amplifier driver
+
+FS1818U / FS1896 ("FS1801 series") mono class-D amplifiers with boost and
+speaker protection, four of them on the Samsung Galaxy Tab A7 10.4
+(SM-T500). The register sequences and the ".fsm" preset container follow
+FourSemi's GPL downstream driver (fsm v3.0.2): music preset, protection
+thresholds from the factory Re25 stored in OTP (read only, never written),
+and PLL/power sequencing around the I2S stream. The preset is loaded on
+the first stream, when the vendor firmware is reachable.
+
+Also let the SM8250-family machine driver match the gta4lwifi card.
+
+---
+diff --git a/Documentation/devicetree/bindings/sound/foursemi,fs1818.yaml b/Documentation/devicetree/bindings/sound/foursemi,fs1818.yaml
+new file mode 100755
+index 0000000..b3d9419
+--- /dev/null
++++ b/Documentation/devicetree/bindings/sound/foursemi,fs1818.yaml
+@@ -0,0 +1,63 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/foursemi,fs1818.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: FourSemi FS1818U / FS1896 smart audio amplifier
++
++maintainers:
++  - jessijs
++
++description:
++  Mono class-D speaker amplifier with boost and speaker protection,
++  controlled over I2C and fed by I2S. The tuning (EQ, protection limits)
++  comes from a vendor ".fsm" preset file shared by all amplifiers of a
++  board; each amplifier picks its section by I2C address.
++
++allOf:
++  - $ref: dai-common.yaml#
++
++properties:
++  compatible:
++    const: foursemi,fs1818
++
++  reg:
++    maxItems: 1
++
++  '#sound-dai-cells':
++    const: 0
++
++  firmware-name:
++    maxItems: 1
++    description: Preset file name, default "fs1801.fsm".
++
++  foursemi,channel:
++    $ref: /schemas/types.yaml#/definitions/string
++    enum: [ left, right, mono ]
++    default: mono
++    description: I2S slot played by this amplifier.
++
++  sound-name-prefix: true
++
++required:
++  - compatible
++  - reg
++  - '#sound-dai-cells'
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        amplifier@34 {
++            compatible = "foursemi,fs1818";
++            reg = <0x34>;
++            foursemi,channel = "right";
++            sound-name-prefix = "RTOP";
++            #sound-dai-cells = <0>;
++        };
++    };
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 399dcf3..170607f 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -1160,6 +1160,17 @@ config SND_SOC_ES8328_SPI
+ 	depends on SPI_MASTER
+ 	select SND_SOC_ES8328
+ 
++config SND_SOC_FS18XX
++	tristate "FourSemi FS18xx (FS1818U/FS1896) smart amplifier"
++	depends on I2C
++	select REGMAP_I2C
++	select CRC16
++	help
++	  Enable support for the FourSemi FS1818U / FS1896 ("FS1801 series")
++	  mono class-D speaker amplifiers with speaker protection, as used
++	  on the Samsung Galaxy Tab A7 10.4. The tuning comes from the
++	  vendor ".fsm" preset file.
++
+ config SND_SOC_FRAMER
+ 	tristate "Framer codec"
+ 	depends on GENERIC_FRAMER
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 47c621b..ff6cc97 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -129,6 +129,7 @@ snd-soc-es8326-y := es8326.o
+ snd-soc-es8328-y := es8328.o
+ snd-soc-es8328-i2c-y := es8328-i2c.o
+ snd-soc-es8328-spi-y := es8328-spi.o
++snd-soc-fs18xx-y := fs18xx.o
+ snd-soc-framer-y := framer-codec.o
+ snd-soc-gtm601-y := gtm601.o
+ snd-soc-hdac-hdmi-y := hdac_hdmi.o
+@@ -537,6 +538,7 @@ obj-$(CONFIG_SND_SOC_ES8326)    += snd-soc-es8326.o
+ obj-$(CONFIG_SND_SOC_ES8328)	+= snd-soc-es8328.o
+ obj-$(CONFIG_SND_SOC_ES8328_I2C)+= snd-soc-es8328-i2c.o
+ obj-$(CONFIG_SND_SOC_ES8328_SPI)+= snd-soc-es8328-spi.o
++obj-$(CONFIG_SND_SOC_FS18XX)	+= snd-soc-fs18xx.o
+ obj-$(CONFIG_SND_SOC_FRAMER)	+= snd-soc-framer.o
+ obj-$(CONFIG_SND_SOC_GTM601)    += snd-soc-gtm601.o
+ obj-$(CONFIG_SND_SOC_HDAC_HDMI) += snd-soc-hdac-hdmi.o
+diff --git a/sound/soc/codecs/fs18xx.c b/sound/soc/codecs/fs18xx.c
+new file mode 100755
+index 0000000..f820efd
+--- /dev/null
++++ b/sound/soc/codecs/fs18xx.c
+@@ -0,0 +1,1195 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * FourSemi FS18xx (FS1818U / FS1896) mono class-D smart amplifier
++ *
++ * The register sequences and the ".fsm" preset container format follow
++ * FourSemi's GPL downstream driver (fsm v3.0.2), as shipped in the Samsung
++ * Galaxy Tab A7 10.4 (SM-T500) kernel sources. Only what is needed for
++ * playback is implemented: the music preset, speaker protection thresholds
++ * from the factory calibration stored in OTP, and power sequencing around
++ * the I2S stream. The OTP is never written.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/crc16.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/unaligned.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#define FS18XX_STATUS		0x00
++#define  FS18XX_STATUS_PLLS	BIT(1)
++#define  FS18XX_STATUS_CLKS	BIT(6)
++#define FS18XX_ID		0x03
++#define FS18XX_I2SCTRL		0x04
++#define  FS18XX_I2SF		GENMASK(2, 0)
++#define  FS18XX_CHS12		GENMASK(4, 3)
++#define  FS18XX_I2SSR		GENMASK(15, 12)
++#define FS18XX_AUDIOCTRL	0x06
++#define  FS18XX_VOL		GENMASK(15, 8)
++#define FS18XX_TEMPSEL		0x08
++#define FS18XX_SYSCTRL		0x09
++#define  FS18XX_PWDN		BIT(0)
++#define  FS18XX_I2CR		BIT(1)
++#define  FS18XX_AMPE		BIT(3)
++#define FS18XX_SPKSET		0x0a
++#define  FS18XX_SPKR		GENMASK(10, 9)
++#define FS18XX_OTPACC		0x0b
++#define  FS18XX_OTPACC_KEY	0xca91
++#define FS18XX_SPKMT01		0x64
++#define FS18XX_STERC1		0x70
++#define FS18XX_STERCTRL		0x7e
++#define FS18XX_STERGAIN		0x7f
++#define FS18XX_ACSCTRL		0x89
++#define FS18XX_CHIPINI		0x90
++#define FS18XX_DSPCTRL		0xa1
++#define  FS18XX_DSPEN		BIT(12)
++#define FS18XX_DACEQWL		0xa2
++#define FS18XX_DACEQA		0xa6
++#define FS18XX_DACCTRL		0xae
++#define  FS18XX_DACMUTE		BIT(8)
++#define FS18XX_TSCTRL		0xaf
++#define  FS18XX_TSEN		BIT(3)
++#define  FS18XX_OFF_AUTOEN	BIT(13)
++#define  FS18XX_OFFSTA		BIT(14)
++#define FS18XX_ADCENV		0xb9
++#define FS18XX_ADCTIME		0xba
++#define FS18XX_DIGSTAT		0xbd
++#define  FS18XX_ADCRUN		BIT(0)
++#define  FS18XX_DACRUN		BIT(1)
++#define FS18XX_BSTCTRL		0xc0
++#define  FS18XX_SSEND		BIT(15)
++#define FS18XX_PLLCTRL1		0xc1
++#define FS18XX_PLLCTRL2		0xc2
++#define FS18XX_PLLCTRL3		0xc3
++#define FS18XX_PLLCTRL4		0xc4
++#define  FS18XX_OSCEN		BIT(1)
++#define FS18XX_OTCTRL		0xc6
++#define FS18XX_SPKERR		0xc9
++#define FS18XX_SPKM24		0xca
++#define FS18XX_SPKM6		0xcb
++#define FS18XX_SPKRE		0xcc
++#define FS18XX_ANACTRL		0xd0
++#define FS18XX_OTPPG1W0		0xe4
++#define FS18XX_OTPPG1W2		0xe6
++#define FS18XX_OTPPG2		0xe8
++
++#define FS18XX_DEVID_FS1818	0x06
++#define FS18XX_DEVID_FS1896	0x0b
++#define FS18XX_REVID_FS1894S	0x05b1
++
++#define FS18XX_CHN_LEFT		1
++#define FS18XX_CHN_RIGHT	2
++#define FS18XX_CHN_MONO		3
++
++#define FS18XX_FMT_I2S		3
++#define FS18XX_EQ_LEN		0x69	/* 32-bit words per EQ preset */
++#define FS18XX_EXCER_RAM_ADDR	0xd2
++#define FS18XX_OTP_COUNT_MAX	15
++#define FS18XX_RS_TRIM_DEFAULT	0x8f
++#define FS18XX_SPKR_ALLOWANCE	30	/* % */
++#define FS18XX_RCVR_ALLOWANCE	20	/* % */
++#define FS18XX_MAGNIF(x)	((x) << 10)
++#define FS18XX_TEMPR_COEF_MAG	0xffff
++#define FS18XX_VOL_MAX		0xff
++#define FS18XX_VOL_UNCALIBRATED	0xdf	/* -12 dB */
++
++/* .fsm container */
++#define FSM_HDR_NDEV		26
++#define FSM_HDR_LEN		28
++#define FSM_DEV_HDR_LEN		40
++#define FSM_PRESET_V3		0x93
++
++enum fsm_dsc_type {
++	FSM_DSC_DEV_INFO = 0,
++	FSM_DSC_SPK_INFO,
++	FSM_DSC_REG_COMMON,
++	FSM_DSC_REG_SCENES,
++	FSM_DSC_PRESET_EQ,
++	FSM_DSC_STEREO_COEF,
++	FSM_DSC_EXCER_RAM,
++};
++
++enum fsm_info_type {
++	FSM_INFO_SPK_TMAX = 0,
++	FSM_INFO_SPK_TEMPR_COEF,
++	FSM_INFO_SPK_TEMPR_SEL,
++	FSM_INFO_SPK_RES,
++	FSM_INFO_SPK_RAPP,
++	FSM_INFO_SPK_TRE,
++	FSM_INFO_SPK_TM6,
++	FSM_INFO_SPK_TM24,
++	FSM_INFO_SPK_TERR,
++	FSM_INFO_SPK_TM01,
++	FSM_INFO_SPK_TM02,
++	FSM_INFO_SPK_TM03,
++	FSM_INFO_SPK_TM04,
++	FSM_INFO_SPK_TM05,
++	FSM_INFO_SPK_TM06,
++	FSM_INFO_RSRL_RATIO,
++	FSM_INFO_SPK_POSITION,
++	FSM_INFO_SPK_MAX,
++};
++
++#define FSM_SCENE_MUSIC		BIT(0)
++#define FSM_SCENE_VOICE		BIT(1)
++
++#define FSM_POS_LTOP		BIT(3)
++#define FSM_POS_LBTM		BIT(2)
++#define FSM_POS_RTOP		BIT(1)
++#define FSM_POS_RBTM		BIT(0)
++
++struct fs18xx_pll {
++	unsigned int bclk;
++	u16 c1, c2, c3;
++};
++
++static const struct fs18xx_pll fs18xx_pll_tbl[] = {
++	{  256000, 0x01a0, 0x0180, 0x0001 },
++	{  512000, 0x01a0, 0x0180, 0x0002 },
++	{ 1024000, 0x0260, 0x0120, 0x0003 },
++	{ 1024032, 0x0260, 0x0120, 0x0003 },
++	{ 1411200, 0x01a0, 0x0100, 0x0004 },
++	{ 1536000, 0x0260, 0x0100, 0x0004 },
++	{ 2048032, 0x0260, 0x0120, 0x0006 },
++	{ 2822400, 0x01a0, 0x0100, 0x0008 },
++	{ 3072000, 0x0260, 0x0100, 0x0008 },
++};
++
++struct fs18xx {
++	struct device *dev;
++	struct regmap *regmap;
++	struct mutex lock;
++	const char *fw_name;
++	u16 version;
++	unsigned int acc_count;
++
++	/* this device's part of the preset file */
++	u8 *fw;
++	size_t dev_off, dev_end;	/* dev_list span inside fw */
++	u16 preset_ver;
++	u16 info[FSM_INFO_SPK_MAX];
++	unsigned int info_len;
++
++	bool inited;
++	bool calibrated;
++	bool running;
++	unsigned int rate;
++	unsigned int bclk;
++	unsigned int channel;
++	unsigned int volume;
++};
++
++static const struct regmap_config fs18xx_regmap = {
++	.reg_bits = 8,
++	.val_bits = 16,
++	.max_register = 0xff,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int fs18xx_write(struct fs18xx *fs, unsigned int reg, unsigned int val)
++{
++	int ret = regmap_write(fs->regmap, reg, val);
++
++	if (ret)
++		dev_err(fs->dev, "write %02x <- %04x failed: %d\n", reg, val, ret);
++	return ret;
++}
++
++static int fs18xx_read(struct fs18xx *fs, unsigned int reg, unsigned int *val)
++{
++	int ret = regmap_read(fs->regmap, reg, val);
++
++	if (ret)
++		dev_err(fs->dev, "read %02x failed: %d\n", reg, ret);
++	return ret;
++}
++
++/* status registers can be read while changing: read until two reads agree */
++static int fs18xx_read_stable(struct fs18xx *fs, unsigned int reg, unsigned int *val)
++{
++	unsigned int old = 0, cur = 0;
++	int i, ret = 0;
++
++	for (i = 0; i < 20; i++) {
++		ret = regmap_read(fs->regmap, reg, &cur);
++		if (ret)
++			continue;
++		if (i > 0 && old == cur)
++			break;
++		old = cur;
++	}
++	*val = ret ? 0 : cur;
++	return ret;
++}
++
++static int fs18xx_update(struct fs18xx *fs, unsigned int reg,
++			 unsigned int mask, unsigned int val)
++{
++	return regmap_update_bits(fs->regmap, reg, mask, val);
++}
++
++static int fs18xx_burst32(struct fs18xx *fs, unsigned int reg, u32 val)
++{
++	u8 buf[4] = { val >> 8, val, val >> 24, val >> 16 };
++
++	return regmap_raw_write(fs->regmap, reg, buf, sizeof(buf));
++}
++
++static int fs18xx_key(struct fs18xx *fs, bool on)
++{
++	int ret = 0;
++
++	if (on) {
++		if (fs->acc_count++ == 0)
++			ret = fs18xx_write(fs, FS18XX_OTPACC, FS18XX_OTPACC_KEY);
++	} else if (fs->acc_count) {
++		if (--fs->acc_count == 0)
++			ret = fs18xx_write(fs, FS18XX_OTPACC, 0);
++	}
++	return ret;
++}
++
++enum fs18xx_wait {
++	FS18XX_WAIT_AMP_ON,
++	FS18XX_WAIT_AMP_ADC_ON,
++	FS18XX_WAIT_AMP_OFF,
++	FS18XX_WAIT_AMP_ADC_OFF,
++	FS18XX_WAIT_TSIGNAL_OFF,
++};
++
++static bool fs18xx_ready(struct fs18xx *fs, enum fs18xx_wait type)
++{
++	unsigned int status, bst, dig, ts;
++
++	switch (type) {
++	case FS18XX_WAIT_AMP_ON:
++	case FS18XX_WAIT_AMP_ADC_ON:
++		if (fs18xx_read_stable(fs, FS18XX_STATUS, &status) ||
++		    fs18xx_read_stable(fs, FS18XX_BSTCTRL, &bst))
++			return false;
++		if (!(status & FS18XX_STATUS_CLKS) || !(status & FS18XX_STATUS_PLLS) ||
++		    !(bst & FS18XX_SSEND))
++			return false;
++		if (type == FS18XX_WAIT_AMP_ON)
++			return true;
++		if (fs18xx_read_stable(fs, FS18XX_DIGSTAT, &dig))
++			return false;
++		return (dig & FS18XX_DACRUN) && (dig & FS18XX_ADCRUN);
++	case FS18XX_WAIT_AMP_OFF:
++		if (fs18xx_read_stable(fs, FS18XX_DIGSTAT, &dig))
++			return false;
++		return !(dig & FS18XX_DACRUN);
++	case FS18XX_WAIT_AMP_ADC_OFF:
++		if (fs18xx_read_stable(fs, FS18XX_DIGSTAT, &dig))
++			return false;
++		return !(dig & (FS18XX_DACRUN | FS18XX_ADCRUN));
++	case FS18XX_WAIT_TSIGNAL_OFF:
++		if (fs18xx_read_stable(fs, FS18XX_TSCTRL, &ts))
++			return false;
++		return ts & FS18XX_OFFSTA;
++	}
++	return false;
++}
++
++static int fs18xx_wait(struct fs18xx *fs, enum fs18xx_wait type)
++{
++	int i;
++
++	for (i = 0; i < 200; i++) {
++		usleep_range(5000, 5500);
++		if (fs18xx_ready(fs, type))
++			return 0;
++	}
++	dev_warn(fs->dev, "timeout waiting for state %d\n", type);
++	return -ETIMEDOUT;
++}
++
++/* ---- preset file ---- */
++
++static const u8 *fsm_dev_list_data(struct fs18xx *fs, u16 type, unsigned int nth)
++{
++	size_t base = fs->dev_off + FSM_DEV_HDR_LEN;
++	u16 len = get_unaligned_le16(fs->fw + fs->dev_off + 26);
++	unsigned int i;
++
++	for (i = 0; i < len; i++) {
++		u16 off = get_unaligned_le16(fs->fw + base + 4 * i);
++		u16 t = get_unaligned_le16(fs->fw + base + 4 * i + 2);
++
++		if (t != type)
++			continue;
++		if (nth--)
++			continue;
++		if (base + off + 2 > fs->dev_end)
++			return NULL;
++		return fs->fw + base + off;
++	}
++	return NULL;
++}
++
++/* number of bytes a typed list needs, to bound-check it */
++static size_t fsm_list_size(u16 type, u16 len)
++{
++	switch (type) {
++	case FSM_DSC_SPK_INFO:
++	case FSM_DSC_STEREO_COEF:
++		return 2 + 2 * len;
++	case FSM_DSC_REG_COMMON:
++		return 2 + 4 * len;
++	case FSM_DSC_REG_SCENES:
++		return 2 + 6 * len;
++	case FSM_DSC_PRESET_EQ:
++		return 4 + 4 * len;
++	case FSM_DSC_EXCER_RAM:
++		return 2 + 4 * len;
++	}
++	return 2;
++}
++
++static const u8 *fsm_get(struct fs18xx *fs, u16 type, unsigned int nth, u16 *len)
++{
++	const u8 *p = fsm_dev_list_data(fs, type, nth);
++
++	if (!p)
++		return NULL;
++	*len = get_unaligned_le16(p);
++	if (p + fsm_list_size(type, *len) > fs->fw + fs->dev_end)
++		return NULL;
++	return p;
++}
++
++static int fs18xx_parse_fw(struct fs18xx *fs, const struct firmware *fw)
++{
++	struct i2c_client *client = to_i2c_client(fs->dev);
++	const u8 *d = fw->data;
++	u16 size, crc, ndev, i;
++
++	if (fw->size < FSM_HDR_LEN)
++		return -EINVAL;
++	size = get_unaligned_le16(d + 22);
++	crc = get_unaligned_le16(d + 24);
++	ndev = get_unaligned_le16(d + FSM_HDR_NDEV);
++	if (size != fw->size || FSM_HDR_LEN + 4 * ndev > fw->size) {
++		dev_err(fs->dev, "bad preset size %u (file %zu)\n", size, fw->size);
++		return -EINVAL;
++	}
++	if (crc16(0, d + FSM_HDR_NDEV, size - FSM_HDR_NDEV) != crc) {
++		dev_err(fs->dev, "preset checksum mismatch\n");
++		return -EINVAL;
++	}
++
++	fs->fw = kmemdup(d, fw->size, GFP_KERNEL);
++	if (!fs->fw)
++		return -ENOMEM;
++
++	for (i = 0; i < ndev; i++) {
++		u16 off = get_unaligned_le16(d + FSM_HDR_LEN + 4 * i);
++		u16 type = get_unaligned_le16(d + FSM_HDR_LEN + 4 * i + 2);
++		u16 addr, dev_type, len;
++
++		if (type != FSM_DSC_DEV_INFO || off + FSM_DEV_HDR_LEN > size)
++			continue;
++		addr = get_unaligned_le16(d + off + 30);
++		if (addr != client->addr)
++			continue;
++		dev_type = get_unaligned_le16(d + off + 32);
++		len = get_unaligned_le16(d + off + 26);
++		fs->preset_ver = get_unaligned_le16(d + off);
++		if ((dev_type >> 8) != 0x0a || !(fs->preset_ver & BIT(15)) ||
++		    off + FSM_DEV_HDR_LEN + 4 * len > size) {
++			dev_err(fs->dev, "preset for %02x is not usable (type %04x ver %04x)\n",
++				addr, dev_type, fs->preset_ver);
++			goto err;
++		}
++		fs->dev_off = off;
++		fs->dev_end = size;
++		return 0;
++	}
++	dev_err(fs->dev, "no preset for address %02x\n", client->addr);
++err:
++	kfree(fs->fw);
++	fs->fw = NULL;
++	return -ENODEV;
++}
++
++static int fs18xx_load_info(struct fs18xx *fs)
++{
++	const u8 *p;
++	u16 len, i;
++
++	p = fsm_get(fs, FSM_DSC_SPK_INFO, 0, &len);
++	if (!p || len <= FSM_INFO_SPK_RAPP)
++		return -EINVAL;
++	memset(fs->info, 0, sizeof(fs->info));
++	fs->info_len = min_t(unsigned int, len, FSM_INFO_SPK_MAX);
++	for (i = 0; i < fs->info_len; i++)
++		fs->info[i] = get_unaligned_le16(p + 2 + 2 * i);
++	if ((fs->preset_ver >> 8) != FSM_PRESET_V3) {
++		fs->info[FSM_INFO_SPK_POSITION] = 0;
++		fs->info[FSM_INFO_RSRL_RATIO] = 2300;
++	}
++	if (!fs->info[FSM_INFO_RSRL_RATIO])
++		fs->info[FSM_INFO_RSRL_RATIO] = 2300;
++	return 0;
++}
++
++/* one firmware register entry: addr:8 pos:4 len-1:4, value */
++static int fs18xx_write_unit(struct fs18xx *fs, u16 bf, u16 value)
++{
++	unsigned int reg = bf & 0xff, pos = (bf >> 8) & 0xf, len = (bf >> 12) & 0xf;
++	unsigned int mask;
++
++	if (reg == FS18XX_OTPACC) {
++		/* keep the access-key refcount in step with the table */
++		if (value)
++			fs->acc_count++;
++		else if (fs->acc_count)
++			fs->acc_count--;
++	}
++	if (pos == 0 && len == 15)
++		return fs18xx_write(fs, reg, value);
++	mask = GENMASK(pos + len, pos);
++	return fs18xx_update(fs, reg, mask, (value << pos) & mask);
++}
++
++static int fs18xx_write_reg_tbl(struct fs18xx *fs, u16 scene)
++{
++	const u8 *p;
++	u16 len, i;
++	int ret = 0;
++
++	if (!scene) {
++		p = fsm_get(fs, FSM_DSC_REG_COMMON, 0, &len);
++		if (!p)
++			return 0;
++		for (i = 0; i < len; i++)
++			ret |= fs18xx_write_unit(fs, get_unaligned_le16(p + 2 + 4 * i),
++						 get_unaligned_le16(p + 4 + 4 * i));
++		return ret;
++	}
++
++	p = fsm_get(fs, FSM_DSC_REG_SCENES, 0, &len);
++	if (!p)
++		return 0;
++	for (i = 0; i < len; i++) {
++		const u8 *u = p + 2 + 6 * i;
++
++		if (!(get_unaligned_le16(u) & scene))
++			continue;
++		ret |= fs18xx_write_unit(fs, get_unaligned_le16(u + 2),
++					 get_unaligned_le16(u + 4));
++	}
++	return ret;
++}
++
++static int fs18xx_write_eq(struct fs18xx *fs, unsigned int ram, u16 scene)
++{
++	const u8 *p;
++	u16 len, i;
++	int n, ret;
++
++	for (n = 0; (p = fsm_get(fs, FSM_DSC_PRESET_EQ, n, &len)); n++)
++		if (get_unaligned_le16(p + 2) & scene)
++			break;
++	if (!p)
++		return 0;	/* no EQ for this scene */
++	if (len != FS18XX_EQ_LEN) {
++		dev_err(fs->dev, "bad EQ preset length %u\n", len);
++		return -EINVAL;
++	}
++	ret = fs18xx_write(fs, FS18XX_DACEQA, ram ? len : 0);
++	for (i = 0; i < len; i++)
++		ret |= fs18xx_burst32(fs, FS18XX_DACEQWL, get_unaligned_le32(p + 4 + 4 * i));
++	return ret;
++}
++
++static int fs18xx_write_stereo_coef(struct fs18xx *fs)
++{
++	const u8 *p;
++	u16 len, i;
++	int ret = 0;
++
++	p = fsm_get(fs, FSM_DSC_STEREO_COEF, 0, &len);
++	if (!p || len < 2)
++		return 0;
++	for (i = 0; i < len - 2; i++)
++		ret |= fs18xx_write(fs, FS18XX_STERC1 + i, get_unaligned_le16(p + 2 + 2 * i));
++	ret |= fs18xx_write(fs, FS18XX_STERCTRL, get_unaligned_le16(p + 2 + 2 * i));
++	ret |= fs18xx_write(fs, FS18XX_STERGAIN, get_unaligned_le16(p + 4 + 2 * i));
++	return ret;
++}
++
++static int fs18xx_write_excer_ram(struct fs18xx *fs)
++{
++	const u8 *p;
++	u16 len, i;
++	int ret;
++
++	p = fsm_get(fs, FSM_DSC_EXCER_RAM, 0, &len);
++	if (!p)
++		return 0;
++	ret = fs18xx_write(fs, FS18XX_DACEQA, FS18XX_EXCER_RAM_ADDR);
++	for (i = 0; i < len; i++)
++		ret |= fs18xx_burst32(fs, FS18XX_DACEQWL, get_unaligned_le32(p + 2 + 4 * i));
++	return ret;
++}
++
++/* ---- speaker protection (factory calibration from OTP, read only) ---- */
++
++static unsigned int fs18xx_zmimp(struct fs18xx *fs, unsigned int rstrim, unsigned int data)
++{
++	if (!data)
++		return 0xffff;
++	return FS18XX_MAGNIF(fs->info[FSM_INFO_RSRL_RATIO] * (rstrim & 0xff)) / data;
++}
++
++static u16 fs18xx_threshold(struct fs18xx *fs, unsigned int rstrim,
++			    unsigned int mt_type, unsigned int zm)
++{
++	unsigned int mt = fs->info[mt_type];
++	unsigned int tmax = fs->info[FSM_INFO_SPK_TMAX];
++	unsigned int tcoef = fs->info[FSM_INFO_SPK_TEMPR_COEF];
++	unsigned int tsel = fs->info[FSM_INFO_SPK_TEMPR_SEL];
++	unsigned int rapp = fs->info[FSM_INFO_SPK_RAPP];
++	u64 result;
++	unsigned int rt;
++	int t;
++
++	if (!mt)
++		return 0;
++	t = (int)(mt * tmax / 100) - (int)(tsel >> 1);
++	result = (u64)zm * FS18XX_TEMPR_COEF_MAG;
++	result = div_u64(result, FS18XX_TEMPR_COEF_MAG + tcoef * t);
++	rt = fs18xx_zmimp(fs, rstrim, result);
++	if (rapp)
++		result = fs18xx_zmimp(fs, rstrim, rt + rapp);
++	return result;
++}
++
++static int fs18xx_set_threshold(struct fs18xx *fs, unsigned int re25)
++{
++	static const u8 v1_regs[] = { FS18XX_SPKRE, FS18XX_SPKM6, FS18XX_SPKM24, FS18XX_SPKERR };
++	static const u8 v1_info[] = { FSM_INFO_SPK_TRE, FSM_INFO_SPK_TM6,
++				      FSM_INFO_SPK_TM24, FSM_INFO_SPK_TERR };
++	unsigned int spkr = fs->info[FSM_INFO_SPK_RES];
++	unsigned int allow = spkr <= 10 ? FS18XX_SPKR_ALLOWANCE : FS18XX_RCVR_ALLOWANCE;
++	unsigned int rstrim, zm, i;
++	int ret;
++
++	ret = fs18xx_read(fs, FS18XX_OTPPG1W2, &rstrim);
++	if (ret || !rstrim)
++		rstrim = FS18XX_RS_TRIM_DEFAULT;
++	zm = fs18xx_zmimp(fs, rstrim, re25);
++
++	if (re25 < FS18XX_MAGNIF(spkr) * (100 - allow) / 100 ||
++	    re25 > FS18XX_MAGNIF(spkr) * (100 + allow) / 100) {
++		dev_warn(fs->dev, "calibrated Re25 %u out of range\n", re25);
++		return -EINVAL;
++	}
++
++	if ((fs->preset_ver >> 8) == FSM_PRESET_V3 &&
++	    fs->version == FS18XX_REVID_FS1894S) {
++		ret = fs18xx_write(fs, FS18XX_SPKRE,
++				   fs18xx_threshold(fs, rstrim, FSM_INFO_SPK_TRE, zm));
++		for (i = 0; i < 6; i++)
++			ret |= fs18xx_write(fs, FS18XX_SPKMT01 + i,
++					    fs18xx_threshold(fs, rstrim, FSM_INFO_SPK_TM01 + i, zm));
++		ret |= fs18xx_write(fs, FS18XX_SPKERR,
++				    fs18xx_threshold(fs, rstrim, FSM_INFO_SPK_TERR, zm));
++	} else {
++		ret = 0;
++		for (i = 0; i < ARRAY_SIZE(v1_regs); i++)
++			ret |= fs18xx_write(fs, v1_regs[i],
++					    fs18xx_threshold(fs, rstrim, v1_info[i], zm));
++	}
++	ret |= fs18xx_write(fs, FS18XX_ADCTIME, 0x0031);
++	return ret;
++}
++
++static void fs18xx_check_otp(struct fs18xx *fs)
++{
++	unsigned int pllc4, otp, spkr = fs->info[FSM_INFO_SPK_RES];
++	unsigned int allow = spkr <= 10 ? FS18XX_SPKR_ALLOWANCE : FS18XX_RCVR_ALLOWANCE;
++	unsigned int step, offset, count, mag = FS18XX_MAGNIF(spkr);
++	u8 byte;
++	int re25;
++
++	fs->calibrated = false;
++	if (fs18xx_read(fs, FS18XX_PLLCTRL4, &pllc4))
++		return;
++	fs18xx_write(fs, FS18XX_PLLCTRL4, 0x000f);
++	fs18xx_key(fs, true);
++	if (fs18xx_read(fs, FS18XX_OTPPG2, &otp))
++		goto out;
++
++	byte = otp >> 8;
++	if (byte == 0x7f)
++		byte = 0;
++	step = mag * allow / 12700 + 1;
++	offset = (byte & 0x7f) * step;
++	re25 = (byte & 0x80) ? mag - offset : mag + offset;
++	count = (otp == 0xff10) ? 0 : (otp & 0xff) - 0x10 + 1;
++
++	if (count > 0 && count < FS18XX_OTP_COUNT_MAX) {
++		fs->calibrated = !fs18xx_set_threshold(fs, re25);
++		dev_info(fs->dev, "factory Re25 %d.%03d ohm (%u calibrations)\n",
++			 re25 >> 10, ((re25 & 0x3ff) * 1000) >> 10, count);
++	} else {
++		dev_warn(fs->dev, "no factory calibration in OTP (%04x), volume limited\n", otp);
++	}
++out:
++	fs18xx_key(fs, false);
++	fs18xx_write(fs, FS18XX_PLLCTRL4, pllc4);
++}
++
++/* ---- device init ---- */
++
++static int fs18xx_reset(struct fs18xx *fs)
++{
++	unsigned int val;
++	int i;
++
++	fs->acc_count = 0;
++	for (i = 0; i < 20; i++) {
++		regmap_write(fs->regmap, FS18XX_SYSCTRL, FS18XX_I2CR);
++		regmap_read(fs->regmap, FS18XX_SYSCTRL, &val);
++		msleep(15);
++		if (regmap_write(fs->regmap, FS18XX_SYSCTRL, FS18XX_PWDN))
++			continue;
++		if (!fs18xx_read_stable(fs, FS18XX_CHIPINI, &val) &&
++		    (val == 0x0003 || val == 0x0300))
++			return 0;
++	}
++	dev_err(fs->dev, "reset timeout\n");
++	return -ETIMEDOUT;
++}
++
++static int fs18xx_update_otctrl(struct fs18xx *fs)
++{
++	unsigned int pg, ot;
++	int offset, lo, hi, ret;
++
++	ret = fs18xx_read(fs, FS18XX_OTPPG1W0, &pg);
++	ret |= fs18xx_read(fs, FS18XX_OTCTRL, &ot);
++	if (ret)
++		return ret;
++	offset = pg & 0x7f;
++	if (pg & 0x80)
++		offset = -offset;
++	lo = (int)(ot & 0xff) + offset;
++	hi = (int)(ot >> 8) + offset;
++	if (lo < 0 || lo > 0xff || hi < 0 || hi > 0xff)
++		return 0;
++	return fs18xx_write(fs, FS18XX_OTCTRL, (hi << 8) | lo);
++}
++
++static int fs18xx_switch_music(struct fs18xx *fs)
++{
++	unsigned int sysctrl, pllc4, dsp;
++	int ret;
++
++	ret = fs18xx_read(fs, FS18XX_SYSCTRL, &sysctrl);
++	ret |= fs18xx_write(fs, FS18XX_SYSCTRL, sysctrl & ~FS18XX_AMPE);
++	if (ret)
++		return ret;
++	fs18xx_wait(fs, FS18XX_WAIT_AMP_OFF);
++
++	ret = fs18xx_read(fs, FS18XX_PLLCTRL4, &pllc4);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, pllc4 | FS18XX_OSCEN);
++	usleep_range(5000, 6000);
++	ret |= fs18xx_write_reg_tbl(fs, FSM_SCENE_MUSIC);
++
++	ret |= fs18xx_read(fs, FS18XX_DSPCTRL, &dsp);
++	if (!ret && (dsp & FS18XX_DSPEN)) {
++		/* the music EQ was written to RAM0 */
++		ret |= fs18xx_key(fs, true);
++		ret |= fs18xx_write(fs, FS18XX_ACSCTRL, 0x9880);
++		ret |= fs18xx_key(fs, false);
++	}
++
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, pllc4);
++	ret |= fs18xx_write(fs, FS18XX_SYSCTRL, sysctrl);
++	return ret;
++}
++
++static int fs18xx_write_preset(struct fs18xx *fs)
++{
++	unsigned int sysctrl, spkr;
++	int ret;
++
++	ret = fs18xx_read(fs, FS18XX_SYSCTRL, &sysctrl);
++	ret |= fs18xx_write(fs, FS18XX_SYSCTRL, sysctrl & ~FS18XX_AMPE);
++
++	switch (fs->info[FSM_INFO_SPK_RES]) {
++	case 4:
++		spkr = 0;
++		break;
++	case 6:
++		spkr = 1;
++		break;
++	case 7:
++		spkr = 2;
++		break;
++	default:
++		spkr = 3;
++		break;
++	}
++	ret |= fs18xx_update(fs, FS18XX_SPKSET, FS18XX_SPKR,
++			     FIELD_PREP(FS18XX_SPKR, spkr));
++	ret |= fs18xx_write(fs, FS18XX_TEMPSEL, fs->info[FSM_INFO_SPK_TEMPR_COEF] << 1);
++	if (ret)
++		return ret;
++	ret = fs18xx_wait(fs, FS18XX_WAIT_AMP_OFF);
++	if (ret)
++		return ret;
++
++	ret = fs18xx_key(fs, true);
++	ret |= fs18xx_write_stereo_coef(fs);
++	ret |= fs18xx_write_excer_ram(fs);
++	ret |= fs18xx_write_eq(fs, 0, FSM_SCENE_MUSIC);
++	ret |= fs18xx_write_eq(fs, 1, FSM_SCENE_VOICE);
++	ret |= fs18xx_write_reg_tbl(fs, 0);
++	ret |= fs18xx_key(fs, false);
++
++	ret |= fs18xx_switch_music(fs);
++	ret |= fs18xx_write(fs, FS18XX_SYSCTRL, sysctrl);
++	return ret;
++}
++
++static int fs18xx_hw_init(struct fs18xx *fs)
++{
++	const struct firmware *fw;
++	int ret;
++
++	if (!fs->fw) {
++		ret = request_firmware(&fw, fs->fw_name, fs->dev);
++		if (ret) {
++			dev_err(fs->dev, "cannot load %s: %d\n", fs->fw_name, ret);
++			return ret;
++		}
++		ret = fs18xx_parse_fw(fs, fw);
++		release_firmware(fw);
++		if (ret)
++			return ret;
++		ret = fs18xx_load_info(fs);
++		if (ret) {
++			dev_err(fs->dev, "preset has no speaker info\n");
++			kfree(fs->fw);
++			fs->fw = NULL;
++			return ret;
++		}
++	}
++
++	ret = fs18xx_reset(fs);
++	if (ret)
++		return ret;
++
++	/* FS1801 series register defaults (from the vendor driver) */
++	ret = fs18xx_write(fs, FS18XX_PLLCTRL4, 0x000a);
++	usleep_range(5000, 6000);
++	ret |= fs18xx_write(fs, FS18XX_AUDIOCTRL, 0);
++	ret |= fs18xx_key(fs, true);
++	ret |= fs18xx_write(fs, 0xd3, 0x0100);
++	ret |= fs18xx_write(fs, FS18XX_BSTCTRL, 0x15c0);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, 0x000f);
++	ret |= fs18xx_write(fs, FS18XX_DACCTRL, 0x0210);
++	ret |= fs18xx_write(fs, FS18XX_ADCENV, 0xffff);
++	ret |= fs18xx_write(fs, FS18XX_SYSCTRL, 0);
++	ret |= fs18xx_write(fs, 0xcd, 0x2004);
++	ret |= fs18xx_write(fs, FS18XX_DSPCTRL, 0x1c92);
++	ret |= fs18xx_update_otctrl(fs);
++	ret |= fs18xx_key(fs, false);
++	if (ret)
++		return ret;
++
++	ret = fs18xx_write_preset(fs);
++	if (ret)
++		return ret;
++	fs18xx_check_otp(fs);
++
++	ret = fs18xx_write(fs, FS18XX_SYSCTRL, FS18XX_PWDN);
++	fs18xx_wait(fs, FS18XX_WAIT_AMP_ADC_OFF);
++	if (!ret)
++		fs->inited = true;
++	return ret;
++}
++
++/* ---- stream ---- */
++
++static int fs18xx_srate_bits(unsigned int rate)
++{
++	switch (rate) {
++	case 8000:
++		return 0;
++	case 16000:
++		return 3;
++	case 44100:
++		return 7;
++	case 32000:
++	case 48000:
++		return 8;
++	}
++	return -EINVAL;
++}
++
++static int fs18xx_start(struct fs18xx *fs)
++{
++	const struct fs18xx_pll *pll = NULL;
++	unsigned int i2sctrl, bclk = fs->bclk, vol, i;
++	int sr, ret;
++
++	sr = fs18xx_srate_bits(fs->rate);
++	if (fs->rate == 32000)
++		bclk += 32;
++	for (i = 0; i < ARRAY_SIZE(fs18xx_pll_tbl); i++)
++		if (fs18xx_pll_tbl[i].bclk == bclk)
++			pll = &fs18xx_pll_tbl[i];
++	if (sr < 0 || !pll) {
++		dev_err(fs->dev, "unsupported rate %u / bclk %u\n", fs->rate, bclk);
++		return -EINVAL;
++	}
++
++	/* I2S format, rate and channel */
++	ret = fs18xx_read(fs, FS18XX_I2SCTRL, &i2sctrl);
++	if (ret)
++		return ret;
++	i2sctrl &= ~(FS18XX_I2SSR | FS18XX_I2SF);
++	i2sctrl |= FIELD_PREP(FS18XX_I2SSR, sr) | FIELD_PREP(FS18XX_I2SF, FS18XX_FMT_I2S);
++	if (FIELD_GET(FS18XX_CHS12, i2sctrl) != fs->channel) {
++		ret |= fs18xx_update(fs, FS18XX_DACCTRL, FS18XX_DACMUTE, FS18XX_DACMUTE);
++		i2sctrl &= ~FS18XX_CHS12;
++		i2sctrl |= FIELD_PREP(FS18XX_CHS12, fs->channel);
++		ret |= fs18xx_write(fs, FS18XX_I2SCTRL, i2sctrl);
++		usleep_range(10000, 11000);
++		ret |= fs18xx_update(fs, FS18XX_DACCTRL, FS18XX_DACMUTE, 0);
++	} else {
++		ret |= fs18xx_write(fs, FS18XX_I2SCTRL, i2sctrl);
++	}
++
++	/* PLL from BCLK */
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, 0);
++	usleep_range(1000, 1500);
++	ret |= fs18xx_key(fs, true);
++	ret |= fs18xx_write(fs, FS18XX_ANACTRL, fs->rate == 32000 ? 0x0101 : 0x0100);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL1, pll->c1);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL2, pll->c2);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL3, pll->c3);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, 0x000f);
++	ret |= fs18xx_key(fs, false);
++
++	/* power up, then amplifier on */
++	ret |= fs18xx_update(fs, FS18XX_SYSCTRL, FS18XX_PWDN, 0);
++	if (ret)
++		return ret;
++	fs18xx_wait(fs, FS18XX_WAIT_AMP_ON);
++
++	vol = fs->calibrated ? fs->volume : min_t(unsigned int, fs->volume, FS18XX_VOL_UNCALIBRATED);
++	ret = fs18xx_write(fs, FS18XX_AUDIOCTRL, FIELD_PREP(FS18XX_VOL, vol));
++	ret |= fs18xx_update(fs, FS18XX_SYSCTRL, FS18XX_AMPE, FS18XX_AMPE);
++	if (ret)
++		return ret;
++	fs18xx_wait(fs, FS18XX_WAIT_AMP_ADC_ON);
++	usleep_range(10000, 11000);
++
++	/* speaker temperature/excursion monitoring signal */
++	ret = fs18xx_update(fs, FS18XX_TSCTRL, FS18XX_TSEN | FS18XX_OFF_AUTOEN,
++			    FS18XX_TSEN | FS18XX_OFF_AUTOEN);
++	if (!ret)
++		fs->running = true;
++	return ret;
++}
++
++static int fs18xx_stop(struct fs18xx *fs)
++{
++	int ret;
++
++	ret = fs18xx_update(fs, FS18XX_TSCTRL, FS18XX_TSEN | FS18XX_OFF_AUTOEN,
++			    FS18XX_OFF_AUTOEN);
++	fs18xx_wait(fs, FS18XX_WAIT_TSIGNAL_OFF);
++	ret |= fs18xx_write(fs, FS18XX_AUDIOCTRL, 0);
++	ret |= fs18xx_update(fs, FS18XX_SYSCTRL, FS18XX_AMPE, 0);
++	ret |= fs18xx_update(fs, FS18XX_SYSCTRL, FS18XX_PWDN, FS18XX_PWDN);
++	fs18xx_wait(fs, FS18XX_WAIT_AMP_ADC_OFF);
++	ret |= fs18xx_write(fs, FS18XX_PLLCTRL4, 0);
++	fs->running = false;
++	return ret;
++}
++
++static int fs18xx_hw_params(struct snd_pcm_substream *substream,
++			    struct snd_pcm_hw_params *params,
++			    struct snd_soc_dai *dai)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(dai->component);
++	unsigned int rate = params_rate(params);
++	int width = params_physical_width(params);
++	int ret = 0;
++
++	if (fs18xx_srate_bits(rate) < 0 || width <= 0)
++		return -EINVAL;
++
++	mutex_lock(&fs->lock);
++	fs->rate = rate;
++	/* two I2S slots per frame, whatever the stream channel count */
++	fs->bclk = rate * width * 2;
++	if (!fs->inited)
++		ret = fs18xx_hw_init(fs);
++	mutex_unlock(&fs->lock);
++	return ret;
++}
++
++static int fs18xx_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) != SND_SOC_DAIFMT_CBC_CFC)
++		return -EINVAL;
++	if ((fmt & SND_SOC_DAIFMT_FORMAT_MASK) != SND_SOC_DAIFMT_I2S)
++		return -EINVAL;
++	if ((fmt & SND_SOC_DAIFMT_INV_MASK) != SND_SOC_DAIFMT_NB_NF)
++		return -EINVAL;
++	return 0;
++}
++
++static int fs18xx_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(dai->component);
++	int ret = 0;
++
++	if (stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	mutex_lock(&fs->lock);
++	if (!fs->inited)
++		goto out;
++	if (!mute && !fs->running)
++		ret = fs18xx_start(fs);
++	else if (mute && fs->running)
++		ret = fs18xx_stop(fs);
++	if (ret) {
++		dev_err(fs->dev, "%s failed: %d, re-init on next stream\n",
++			mute ? "stop" : "start", ret);
++		fs->inited = false;
++		fs->running = false;
++		ret = 0;	/* do not fail the whole stream for one amplifier */
++	}
++out:
++	mutex_unlock(&fs->lock);
++	return ret;
++}
++
++static const struct snd_soc_dai_ops fs18xx_dai_ops = {
++	.hw_params	= fs18xx_hw_params,
++	.set_fmt	= fs18xx_set_fmt,
++	.mute_stream	= fs18xx_mute_stream,
++	.no_capture_mute = 1,
++};
++
++static struct snd_soc_dai_driver fs18xx_dai = {
++	.name = "fs18xx-aif",
++	.playback = {
++		.stream_name	= "Playback",
++		.channels_min	= 1,
++		.channels_max	= 2,
++		.rates		= SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
++				  SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 |
++				  SNDRV_PCM_RATE_48000,
++		.formats	= SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE |
++				  SNDRV_PCM_FMTBIT_S32_LE,
++	},
++	.ops = &fs18xx_dai_ops,
++};
++
++/* ---- controls ---- */
++
++static const char * const fs18xx_channel_text[] = { "Left", "Right", "Mono" };
++static SOC_ENUM_SINGLE_VIRT_DECL(fs18xx_channel_enum, fs18xx_channel_text);
++
++static int fs18xx_channel_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
++
++	uc->value.enumerated.item[0] = fs->channel - FS18XX_CHN_LEFT;
++	return 0;
++}
++
++static int fs18xx_channel_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
++	unsigned int ch = uc->value.enumerated.item[0] + FS18XX_CHN_LEFT;
++
++	if (ch > FS18XX_CHN_MONO)
++		return -EINVAL;
++	if (ch == fs->channel)
++		return 0;
++	/* applied when the next stream starts */
++	fs->channel = ch;
++	return 1;
++}
++
++static const DECLARE_TLV_DB_MINMAX(fs18xx_vol_tlv, -9562, 0);
++
++static int fs18xx_vol_info(struct snd_kcontrol *kc, struct snd_ctl_elem_info *ui)
++{
++	ui->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	ui->count = 1;
++	ui->value.integer.min = 0;
++	ui->value.integer.max = FS18XX_VOL_MAX;
++	return 0;
++}
++
++static int fs18xx_vol_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
++
++	uc->value.integer.value[0] = fs->volume;
++	return 0;
++}
++
++static int fs18xx_vol_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
++	long v = uc->value.integer.value[0];
++	unsigned int vol;
++
++	if (v < 0 || v > FS18XX_VOL_MAX)
++		return -EINVAL;
++	if (v == fs->volume)
++		return 0;
++
++	mutex_lock(&fs->lock);
++	fs->volume = v;
++	if (fs->running) {
++		vol = fs->calibrated ? fs->volume : min_t(unsigned int, fs->volume, FS18XX_VOL_UNCALIBRATED);
++		fs18xx_write(fs, FS18XX_AUDIOCTRL, FIELD_PREP(FS18XX_VOL, vol));
++	}
++	mutex_unlock(&fs->lock);
++	return 1;
++}
++
++static const struct snd_kcontrol_new fs18xx_controls[] = {
++	SOC_ENUM_EXT("Channel", fs18xx_channel_enum,
++		     fs18xx_channel_get, fs18xx_channel_put),
++	{
++		.iface	= SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name	= "Volume",
++		.access	= SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.tlv.p	= fs18xx_vol_tlv,
++		.info	= fs18xx_vol_info,
++		.get	= fs18xx_vol_get,
++		.put	= fs18xx_vol_put,
++	},
++};
++
++static const struct snd_soc_dapm_widget fs18xx_widgets[] = {
++	SND_SOC_DAPM_OUTPUT("SPK"),
++};
++
++static const struct snd_soc_dapm_route fs18xx_routes[] = {
++	{ "SPK", NULL, "Playback" },
++};
++
++static void fs18xx_component_remove(struct snd_soc_component *component)
++{
++	struct fs18xx *fs = snd_soc_component_get_drvdata(component);
++
++	mutex_lock(&fs->lock);
++	if (fs->running)
++		fs18xx_stop(fs);
++	fs->inited = false;
++	mutex_unlock(&fs->lock);
++}
++
++static const struct snd_soc_component_driver fs18xx_component = {
++	.remove			= fs18xx_component_remove,
++	.controls		= fs18xx_controls,
++	.num_controls		= ARRAY_SIZE(fs18xx_controls),
++	.dapm_widgets		= fs18xx_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(fs18xx_widgets),
++	.dapm_routes		= fs18xx_routes,
++	.num_dapm_routes	= ARRAY_SIZE(fs18xx_routes),
++	.endianness		= 1,
++};
++
++static int fs18xx_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	const char *ch = NULL;
++	struct fs18xx *fs;
++	unsigned int id;
++	int ret;
++
++	fs = devm_kzalloc(dev, sizeof(*fs), GFP_KERNEL);
++	if (!fs)
++		return -ENOMEM;
++	fs->dev = dev;
++	mutex_init(&fs->lock);
++	i2c_set_clientdata(client, fs);
++
++	fs->regmap = devm_regmap_init_i2c(client, &fs18xx_regmap);
++	if (IS_ERR(fs->regmap))
++		return dev_err_probe(dev, PTR_ERR(fs->regmap), "regmap init failed\n");
++
++	ret = regmap_read(fs->regmap, FS18XX_ID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read chip id\n");
++	if ((id >> 8) != FS18XX_DEVID_FS1818 && (id >> 8) != FS18XX_DEVID_FS1896)
++		return dev_err_probe(dev, -ENODEV, "unknown chip id %04x\n", id);
++	fs->version = id;
++
++	fs->fw_name = "fs1801.fsm";
++	of_property_read_string(dev->of_node, "firmware-name", &fs->fw_name);
++
++	fs->channel = FS18XX_CHN_MONO;
++	if (!of_property_read_string(dev->of_node, "foursemi,channel", &ch)) {
++		if (!strcmp(ch, "left"))
++			fs->channel = FS18XX_CHN_LEFT;
++		else if (!strcmp(ch, "right"))
++			fs->channel = FS18XX_CHN_RIGHT;
++	}
++	fs->volume = FS18XX_VOL_MAX;
++
++	dev_info(dev, "FourSemi FS18xx id %04x\n", id);
++
++	return devm_snd_soc_register_component(dev, &fs18xx_component, &fs18xx_dai, 1);
++}
++
++static void fs18xx_remove(struct i2c_client *client)
++{
++	struct fs18xx *fs = i2c_get_clientdata(client);
++
++	kfree(fs->fw);
++}
++
++static const struct of_device_id fs18xx_of_match[] = {
++	{ .compatible = "foursemi,fs1818" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, fs18xx_of_match);
++
++static const struct i2c_device_id fs18xx_i2c_id[] = {
++	{ "fs1818" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, fs18xx_i2c_id);
++
++static struct i2c_driver fs18xx_i2c_driver = {
++	.driver = {
++		.name = "fs18xx",
++		.of_match_table = fs18xx_of_match,
++	},
++	.probe = fs18xx_probe,
++	.remove = fs18xx_remove,
++	.id_table = fs18xx_i2c_id,
++};
++module_i2c_driver(fs18xx_i2c_driver);
++
++MODULE_DESCRIPTION("FourSemi FS18xx smart amplifier driver");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+index ff1ef53..8eb6045 100644
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -179,6 +179,7 @@ static const struct of_device_id snd_sm8250_dt_match[] = {
+ 	{.compatible = "qcom,sm8250-sndcard"},
+ 	{.compatible = "qcom,qrb4210-rb2-sndcard"},
+ 	{.compatible = "qcom,qrb5165-rb5-sndcard"},
++	{.compatible = "samsung,gta4lwifi-sndcard"},
+ 	{}
+ };
+ 
