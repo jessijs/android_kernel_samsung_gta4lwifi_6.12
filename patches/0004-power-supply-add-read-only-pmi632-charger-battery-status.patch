@@ -1,6 +1,6 @@
-From 69d01db4eab5d2c787dc35f2ab5a8c6a26c23203 Mon Sep 17 00:00:00 2001
+From b86907acbe6b981282f933fd06619c6112390905 Mon Sep 17 00:00:00 2001
 From: gta4lwifi <jessijs@local>
-Date: Fri, 11 Dec 2026 23:39:13 -0300
+Date: Fri, 11 Dec 2026 23:50:24 -0300
 Subject: [PATCH] power: supply: add read-only PMI632 charger/battery status
  driver
 
@@ -13,7 +13,8 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
   health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
   programmed by the bootloader, temp (ADC5 BAT_THERM) and capacity /
   current_now / charge_counter from a coulomb counter on the QG ADC
-  (seeded from the QG PON OCV through the stock 7040 mAh profile,
+  (seeded from the QG PON OCV through the stock 7040 mAh profile, or
+  from the SOC kept in the stock QG SDAM slot when close to it,
   resynced on the QG sleep OCV)
 
 The driver never changes charge parameters; charging keeps running
@@ -27,8 +28,8 @@ call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 739 +++++++++++++++++++++++++
- 3 files changed, 752 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 787 +++++++++++++++++++++++++
+ 3 files changed, 800 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -67,10 +68,10 @@ index 8dcb415..2d755de 100644
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
 new file mode 100644
-index 0000000..2a26722
+index 0000000..af1975a
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,787 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -112,6 +113,7 @@ index 0000000..2a26722
 +#include <linux/platform_device.h>
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
++#include <linux/unaligned.h>
 +#include <linux/workqueue.h>
 +
 +#define CHGR_BASE			0x1000
@@ -180,6 +182,14 @@ index 0000000..2a26722
 +#define QG_LAST_ADC_I_DATA0		(QG_BASE + 0xC2)
 +#define QG_V_INVALID			0x8000
 +
++/* QG SDAM (PMIC scratch RAM kept across reboots), stock qg-sdam layout */
++#define QG_SDAM_BASE			0xB100
++#define QG_SDAM_VALID			(QG_SDAM_BASE + 0x46)
++#define QG_SDAM_SOC			(QG_SDAM_BASE + 0x47)
++#define QG_SDAM_MAGIC			(QG_SDAM_BASE + 0x80)
++#define QG_SDAM_MAGIC_NUMBER		0x12345678
++#define SDAM_SOC_MAX_DIFF		1000	/* 10 %, vs the PON OCV SOC */
++
 +#define POLL_MS		10000
 +#define STEP_50MA	50000
 +#define DESIGN_UAH	7040000LL	/* SM-T500 battery, 7040 mAh */
@@ -202,6 +212,7 @@ index 0000000..2a26722
 +	/* wall charger input current limit */
 +	bool dcp_hc;
 +	unsigned int icl_cfg_saved, icl_opts_saved;
++	int sdam_soc;			/* last SOC written to SDAM */
 +};
 +
 +/*
@@ -376,6 +387,32 @@ index 0000000..2a26722
 +	else
 +		chg->charge_uah = DESIGN_UAH / 2;
 +
++	/*
++	 * The PON OCV reads high when the charger is already running at boot.
++	 * Like the stock driver, prefer the SOC saved in the QG SDAM by the
++	 * previous boot when it is close to the PON estimate (no RTC here, so
++	 * the closeness check stands in for the stock "off < 6 min" rule).
++	 */
++	chg->sdam_soc = -1;
++	if (chg->qg_ok) {
++		unsigned int valid, soc;
++		u8 m[4];
++
++		if (!regmap_bulk_read(chg->regmap, QG_SDAM_MAGIC, m, 4) &&
++		    get_unaligned_le32(m) == QG_SDAM_MAGIC_NUMBER &&
++		    !pmi632_read(chg, QG_SDAM_VALID, &valid) && valid == 1 &&
++		    !pmi632_read(chg, QG_SDAM_SOC, &soc) && soc <= 100) {
++			s64 pon = div64_s64(chg->charge_uah * 10000, DESIGN_UAH);
++
++			if (abs((int)soc * 100 - (int)pon) <= SDAM_SOC_MAX_DIFF) {
++				chg->charge_uah = div_s64(DESIGN_UAH * soc, 100);
++				chg->sdam_soc = soc;
++				dev_info(chg->dev, "SOC %u%% from SDAM (PON %lld.%02lld%%)\n",
++					 soc, pon / 100, pon % 100);
++			}
++		}
++	}
++
 +	if (chg->qg_ok)
 +		pmi632_read16(chg, QG_S3_GOOD_OCV_V_DATA0, &chg->last_good_ocv);
 +	chg->last_ts = ktime_get_boottime();
@@ -433,6 +470,17 @@ index 0000000..2a26722
 +	if (pct >= 100 && pmi632_bat_status(chg) == POWER_SUPPLY_STATUS_CHARGING)
 +		pct = 99;
 +	return clamp(pct, 0, 100);
++}
++
++/* Keep the stock SDAM SOC slot current, so the next boot can use it */
++static void pmi632_sdam_store(struct pmi632_chg *chg, int pct)
++{
++	if (!chg->qg_ok || pct == chg->sdam_soc)
++		return;
++	if (regmap_write(chg->regmap, QG_SDAM_SOC, pct) ||
++	    regmap_write(chg->regmap, QG_SDAM_VALID, 1))
++		return;
++	chg->sdam_soc = pct;
 +}
 +
 +static int pmi632_bat_temp(struct pmi632_chg *chg)
@@ -681,6 +729,7 @@ index 0000000..2a26722
 +	status = pmi632_bat_status(chg);
 +	pmi632_qg_update(chg, status);
 +	cap = pmi632_capacity(chg);
++	pmi632_sdam_store(chg, cap);
 +
 +	if (online != chg->last_online)
 +		power_supply_changed(chg->usb_psy);
