@@ -213,3 +213,11 @@ CONFIG_REGULATOR_QCOM_USB_VBUS=y
 
 # Phase 6: SoC thermal sensors (TSENS) for CPU/GPU throttling and critical shutdown
 CONFIG_QCOM_TSENS=y
+
+# Audit 12/12: let the interconnect drop its boot-time votes (sync_state was
+# stuck waiting on the CPU bwmon at 1b8e300), zram usable without modules,
+# and RPM sleep stats (/sys/kernel/debug/qcom_stats) to measure deep sleep
+CONFIG_QCOM_ICC_BWMON=y
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_QCOM_STATS=y
