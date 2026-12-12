@@ -4,7 +4,6 @@
 # --- general ---
 CONFIG_LOCALVERSION="-android16-4k-abT500XXS8CXG3-jersi"
 # CONFIG_LOCALVERSION_AUTO is not set
-# CONFIG_RUST is not set
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 CONFIG_CMDLINE=""
@@ -221,3 +220,10 @@ CONFIG_QCOM_ICC_BWMON=y
 CONFIG_ZSMALLOC=y
 CONFIG_ZRAM=y
 CONFIG_QCOM_STATS=y
+
+# Audit 12/12: /dev/ashmem. In android16-6.12 ashmem only exists as the Rust
+# driver; the Chromium/WebView renderer sandbox cannot readlink its memfds
+# and falls back to /dev/ashmem ("Unable to stat ashmem device").
+CONFIG_RUST=y
+CONFIG_ASHMEM=y
+CONFIG_ASHMEM_RUST=y
