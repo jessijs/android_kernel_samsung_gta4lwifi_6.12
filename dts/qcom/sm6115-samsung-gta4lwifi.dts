@@ -26,10 +26,10 @@
  * Phase 6A: PMI632 (charger/fuel-gauge PMIC) at SPMI SID 2/3, as in the
  * stock T500 dtbo (P85946 "qcom,pmi632@2"). Only the always-on blocks of
  * pmi632.dtsi are enabled here: ADC5 (vbat_sns, vph_pwr, usb_in_v/i,
- * die/chg temp, bat_id), temp-alarm, GPIOs, SDAM, PBS. Type-C, VBUS/OTG,
- * LPG and the vibrator stay disabled: dwc3 keeps dr_mode = "peripheral" so
- * adb is not affected. Charging itself is still left to the hardware
- * defaults set by the bootloader (stock: fv-max 4.40 V, fcc-max 3.0 A).
+ * die/chg temp, bat_id), temp-alarm, GPIOs, SDAM, PBS; Type-C and VBUS/OTG
+ * are enabled further down (Phase 6A-2). LPG and the vibrator stay disabled.
+ * Charge voltage/current are still left to the bootloader settings
+ * (stock: fv-max 4.40 V, fcc-max 3.0 A).
  */
 #include "pmi632.dtsi"
 
@@ -371,7 +371,7 @@
 	};
 };
 
-/* USB 2.0 Type-C port, peripheral only for now (no extcon/charger yet) */
+/* USB 2.0 Type-C port */
 &usb {
 	/*
 	 * No USB3 PHY in use: clock the PIPE interface from UTMI, otherwise
@@ -382,12 +382,22 @@
 	status = "okay";
 };
 
+/*
+ * Phase 6A-2: dual role. The PMI632 Type-C port (TCPM, no PD) drives the
+ * dwc3 role switch; peripheral is the default until it reports otherwise,
+ * so adb keeps working if the Type-C driver is not there.
+ */
 &usb_dwc3 {
-	/delete-property/ usb-role-switch;
 	maximum-speed = "high-speed";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	phys = <&usb_hsphy>;
 	phy-names = "usb2-phy";
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&pmi632_hs_in>;
 };
 
 &usb_hsphy {
@@ -419,6 +429,44 @@
 &pon_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
+};
+
+/*
+ * Phase 6A-2: PMI632 Type-C (CC detection, no PD on PMI632) and the OTG
+ * VBUS boost, limited to 1 A like stock (qcom,otg-cl-ua = <1000000>).
+ * USB 2.0 only: no SS lane to the (disabled) QMP phy.
+ */
+&pmi632_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <1000000>;
+	status = "okay";
+};
+
+&pmi632_typec {
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		typec-power-opmode = "default";
+		pd-disable;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				pmi632_hs_in: endpoint {
+					remote-endpoint = <&usb_dwc3_hs>;
+				};
+			};
+		};
+	};
 };
 
 /*

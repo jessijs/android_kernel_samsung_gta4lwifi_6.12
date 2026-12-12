@@ -206,3 +206,7 @@ CONFIG_CHARGER_PMI632_LITE=y
 
 # Phase 6: PM6125 RTC (read-only, offset kept by time_daemon)
 CONFIG_RTC_DRV_PM8XXX=y
+
+# Phase 6A-2: PMI632 Type-C port (TCPM) + OTG VBUS boost
+CONFIG_TYPEC_QCOM_PMIC=y
+CONFIG_REGULATOR_QCOM_USB_VBUS=y
