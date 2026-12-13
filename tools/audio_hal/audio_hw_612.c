@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * audio_hw_612: minimal legacy primary audio HAL for the Galaxy Tab A7
- * (SM-T500, gta4lwifi) running the mainline-style 6.12 kernel.
+ * audio_hw_612: legacy primary audio HAL for the Galaxy Tab A7 (SM-T500,
+ * gta4lwifi) running the mainline-style 6.12 kernel.
  *
  * The QTI audio HAL shipped in the vendor image only knows the downstream
  * 4.19 sound card. On 6.12 the card is the upstream q6asm/q6afe/q6routing
@@ -10,15 +10,18 @@
  *   FE pcmC<card>D0p  MultiMedia1  -> primary output
  *   FE pcmC<card>D1p  MultiMedia2  -> fast output
  *   FE pcmC<card>D2p  MultiMedia3  -> any other output
- *   BE PRI_MI2S_RX    -> 4x FourSemi FS18xx speaker amplifiers
+ *   FE pcmC<card>D2c  MultiMedia3  <- microphones
+ *
+ *   BE PRI_MI2S_RX       -> 4x FourSemi FS18xx speaker amplifiers
+ *   BE RX_CODEC_DMA_RX_0 -> RX macro -> WCD9370 HPHL/HPHR (headset jack)
+ *   BE TX_CODEC_DMA_TX_3 <- TX macro <- WCD9370 ADC1/ADC2 (AMIC1..3)
  *
  * This HAL is loaded by the vendor android.hardware.audio@6.0 service as
- * audio.primary.<ro.board.platform>.so. It only needs tinyalsa: the FE is
- * routed to the speaker BE through the q6routing mixer while it is open,
- * and Android does the volume in software (set_volume is not supported).
- *
- * Microphones and the headset jack (WCD937x) are not wired yet: input
- * streams deliver silence at the right pace so the framework stays happy.
+ * audio.primary.<ro.board.platform>.so. It only needs tinyalsa: an FE is
+ * connected to its BE through the q6routing mixer while it is open, and
+ * Android does the volume in software (set_volume is not supported).
+ * Codec paths inside the macros/WCD are set once; DAPM powers them only
+ * while a stream runs through them.
  */
 
 #define LOG_TAG "audio_hw_612"
@@ -45,40 +48,99 @@
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 #define CARD_ID          "gta4lwifi"
-#define OUT_RATE         48000
-#define OUT_CHANNELS     2
-#define OUT_FRAME_BYTES  (OUT_CHANNELS * 2)
-#define IN_PERIOD_MS     20
+#define RATE             48000
+#define CHANNELS         2
+#define FRAME_BYTES      (CHANNELS * 2)
+
+#define IN_PCM_DEVICE    2
+#define IN_PERIOD_SIZE   960
+#define IN_PERIOD_COUNT  4
 
 /* Speaker amplifier gain, 0..255 (0.375 dB steps, 255 = 0 dB). */
 #define SPK_VOL_PROP     "persist.vendor.audio612.spk_vol"
 #define SPK_VOL_DEFAULT  239
 
+#define BE_SPEAKER       "PRI_MI2S_RX"
+#define BE_HEADPHONE     "RX_CODEC_DMA_RX_0"
+#define BE_MIC           "TX_CODEC_DMA_TX_3"
+
+#define OUT_HEADPHONE_DEVICES (AUDIO_DEVICE_OUT_WIRED_HEADSET | \
+			       AUDIO_DEVICE_OUT_WIRED_HEADPHONE)
+
 static const char *const amp_prefix[] = { "LTOP", "LBTM", "RTOP", "RBTM" };
 
+/*
+ * A mixer setting: enum controls take a string (alternatives separated by
+ * '|', for the different TX macro versions), the others an integer.
+ */
+struct ctl_val {
+	const char *name;
+	const char *str;
+	int val;
+};
+
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+/* stock mixer path "headphones" */
+static const struct ctl_val path_headphone[] = {
+	{ "RX_MACRO RX0 MUX", "AIF1_PB", 0 },
+	{ "RX_MACRO RX1 MUX", "AIF1_PB", 0 },
+	{ "RX INT0_1 MIX1 INP0", "RX0", 0 },
+	{ "RX INT1_1 MIX1 INP0", "RX1", 0 },
+	{ "RX INT0 DEM MUX", "CLSH_DSM_OUT", 0 },
+	{ "RX INT1 DEM MUX", "CLSH_DSM_OUT", 0 },
+	{ "HPHL_RDAC Switch", NULL, 1 },
+	{ "HPHR_RDAC Switch", NULL, 1 },
+	{ "HPHL Switch", NULL, 1 },
+	{ "HPHR Switch", NULL, 1 },
+};
+
+/* stock "speaker-mic": AMIC1 (ADC1) + AMIC3 (ADC2/INP3), one per channel */
+static const struct ctl_val path_builtin_mic[] = {
+	{ "TX DEC0 MUX", "SWR_MIC", 0 },
+	{ "TX SMIC MUX0", "ADC0|SWR_MIC0", 0 },
+	{ "TX DEC1 MUX", "SWR_MIC", 0 },
+	{ "TX SMIC MUX1", "ADC1|SWR_MIC4", 0 },
+	{ "TX_AIF1_CAP Mixer DEC0", NULL, 1 },
+	{ "TX_AIF1_CAP Mixer DEC1", NULL, 1 },
+	{ "ADC2 MUX", "INP3", 0 },
+	{ "ADC1_MIXER Switch", NULL, 1 },
+	{ "ADC2_MIXER Switch", NULL, 1 },
+	{ "ADC1 Switch", NULL, 1 },
+	{ "ADC2 Switch", NULL, 1 },
+};
+
+/* stock "headset-mic": AMIC2 (ADC2/INP2) on both channels */
+static const struct ctl_val path_headset_mic[] = {
+	{ "ADC1_MIXER Switch", NULL, 0 },
+	{ "ADC1 Switch", NULL, 0 },
+	{ "TX DEC0 MUX", "SWR_MIC", 0 },
+	{ "TX SMIC MUX0", "ADC1|SWR_MIC4", 0 },
+	{ "TX DEC1 MUX", "SWR_MIC", 0 },
+	{ "TX SMIC MUX1", "ADC1|SWR_MIC4", 0 },
+	{ "TX_AIF1_CAP Mixer DEC0", NULL, 1 },
+	{ "TX_AIF1_CAP Mixer DEC1", NULL, 1 },
+	{ "ADC2 MUX", "INP2", 0 },
+	{ "ADC2_MIXER Switch", NULL, 1 },
+	{ "ADC2 Switch", NULL, 1 },
+};
+
 struct out_route {
-	unsigned int pcm_device;
-	const char *mixer_ctl;
+	unsigned int pcm_device;	/* also MultiMedia<pcm_device + 1> */
 	unsigned int period_size;
 	unsigned int period_count;
 };
 
-static const struct out_route route_primary = {
-	0, "PRI_MI2S_RX Audio Mixer MultiMedia1", 960, 4,
-};
-static const struct out_route route_fast = {
-	1, "PRI_MI2S_RX Audio Mixer MultiMedia2", 480, 4,
-};
-static const struct out_route route_other = {
-	2, "PRI_MI2S_RX Audio Mixer MultiMedia3", 960, 4,
-};
+static const struct out_route route_primary = { 0, 960, 4 };
+static const struct out_route route_fast = { 1, 480, 4 };
+static const struct out_route route_other = { 2, 960, 4 };
 
 struct gta_audio_device {
 	struct audio_hw_device dev;
 	pthread_mutex_t lock;
 	int card;
 	bool mic_mute;
-	bool master_mute;
+	bool paths_ready;
 };
 
 struct gta_stream_out {
@@ -89,17 +151,20 @@ struct gta_stream_out {
 	struct pcm_config cfg;
 	struct pcm *pcm;
 	audio_devices_t devices;
+	bool spk_on, hp_on;		/* BE routes set for the open pcm */
 	uint64_t frames_written;
 };
 
 struct gta_stream_in {
 	struct audio_stream_in stream;
 	pthread_mutex_t lock;
-	uint32_t rate;
+	struct gta_audio_device *adev;
 	audio_channel_mask_t channels;
 	audio_devices_t devices;
-	bool standby;
-	struct timespec next;
+	struct pcm_config cfg;
+	struct pcm *pcm;
+	int16_t *buf;			/* stereo scratch for mono capture */
+	size_t buf_frames;
 	int64_t frames_read;
 };
 
@@ -130,28 +195,57 @@ static int find_card(void)
 	return -ENODEV;
 }
 
-static void mixer_set_int(struct mixer *mixer, const char *name, int value)
+static void mixer_apply(struct mixer *mixer, const struct ctl_val *v)
 {
-	struct mixer_ctl *ctl = mixer_get_ctl_by_name(mixer, name);
+	struct mixer_ctl *ctl = mixer_get_ctl_by_name(mixer, v->name);
+	char alt[64];
+	char *tok, *save = NULL;
+	unsigned int i;
 
 	if (!ctl) {
-		ALOGW("mixer control '%s' not found", name);
+		ALOGW("mixer control '%s' not found", v->name);
 		return;
 	}
-	if (mixer_ctl_set_value(ctl, 0, value))
-		ALOGW("failed to set '%s' to %d", name, value);
+	if (!v->str) {
+		for (i = 0; i < mixer_ctl_get_num_values(ctl); i++)
+			if (mixer_ctl_set_value(ctl, i, v->val))
+				ALOGW("failed to set '%s' to %d", v->name, v->val);
+		return;
+	}
+	snprintf(alt, sizeof(alt), "%s", v->str);
+	for (tok = strtok_r(alt, "|", &save); tok;
+	     tok = strtok_r(NULL, "|", &save))
+		if (!mixer_ctl_set_enum_by_string(ctl, tok))
+			return;
+	ALOGW("failed to set '%s' to '%s'", v->name, v->str);
 }
 
-static void set_route(int card, const char *ctl, int on)
+static void apply_path(int card, const struct ctl_val *path, size_t n)
 {
 	struct mixer *mixer = mixer_open(card);
+	size_t i;
 
 	if (!mixer) {
 		ALOGE("cannot open mixer of card %d", card);
 		return;
 	}
-	mixer_set_int(mixer, ctl, on);
+	for (i = 0; i < n; i++)
+		mixer_apply(mixer, &path[i]);
 	mixer_close(mixer);
+}
+
+/* q6routing: connect/disconnect FE MultiMedia<mm> and a BE */
+static void set_fe_route(int card, const char *be, unsigned int mm,
+			 bool capture, int on)
+{
+	char name[64];
+	struct ctl_val v = { name, NULL, on };
+
+	if (capture)
+		snprintf(name, sizeof(name), "MultiMedia%u Mixer %s", mm, be);
+	else
+		snprintf(name, sizeof(name), "%s Audio Mixer MultiMedia%u", be, mm);
+	apply_path(card, &v, 1);
 }
 
 static void set_speaker_gain(int card)
@@ -171,22 +265,51 @@ static void set_speaker_gain(int card)
 	mixer = mixer_open(card);
 	if (!mixer)
 		return;
-	for (i = 0; i < sizeof(amp_prefix) / sizeof(amp_prefix[0]); i++) {
+	for (i = 0; i < ARRAY_LEN(amp_prefix); i++) {
+		struct ctl_val v = { name, NULL, vol };
+
 		snprintf(name, sizeof(name), "%s Volume", amp_prefix[i]);
-		mixer_set_int(mixer, name, vol);
+		mixer_apply(mixer, &v);
 	}
 	mixer_close(mixer);
 	ALOGI("speaker gain %d/255", vol);
 }
 
-static int64_t ts_ns(const struct timespec *ts)
+/* Called with adev->lock held. */
+static int adev_card_ready(struct gta_audio_device *adev)
 {
-	return (int64_t)ts->tv_sec * 1000000000LL + ts->tv_nsec;
+	if (adev->card < 0)
+		adev->card = find_card();
+	if (adev->card < 0)
+		return adev->card;
+	if (!adev->paths_ready) {
+		set_speaker_gain(adev->card);
+		apply_path(adev->card, path_headphone, ARRAY_LEN(path_headphone));
+		adev->paths_ready = true;
+	}
+	return 0;
 }
 
-static void sleep_frames(size_t frames, uint32_t rate)
+static int get_routing(const char *kv)
 {
-	usleep((useconds_t)(frames * 1000000ULL / rate));
+	const char *p = strstr(kv, AUDIO_PARAMETER_STREAM_ROUTING "=");
+
+	if (!p)
+		return -1;
+	return atoi(p + strlen(AUDIO_PARAMETER_STREAM_ROUTING "="));
+}
+
+static int64_t now_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void sleep_frames(size_t frames)
+{
+	usleep((useconds_t)(frames * 1000000ULL / RATE));
 }
 
 /* ------------------------------------------------------------------ */
@@ -194,19 +317,19 @@ static void sleep_frames(size_t frames, uint32_t rate)
 
 static uint32_t out_get_sample_rate(const struct audio_stream *s)
 {
-	return OUT_RATE;
+	return RATE;
 }
 
 static int out_set_sample_rate(struct audio_stream *s, uint32_t rate)
 {
-	return rate == OUT_RATE ? 0 : -ENOSYS;
+	return rate == RATE ? 0 : -ENOSYS;
 }
 
 static size_t out_get_buffer_size(const struct audio_stream *s)
 {
 	const struct gta_stream_out *out = (const struct gta_stream_out *)s;
 
-	return out->cfg.period_size * OUT_FRAME_BYTES;
+	return out->cfg.period_size * FRAME_BYTES;
 }
 
 static audio_channel_mask_t out_get_channels(const struct audio_stream *s)
@@ -214,12 +337,12 @@ static audio_channel_mask_t out_get_channels(const struct audio_stream *s)
 	return AUDIO_CHANNEL_OUT_STEREO;
 }
 
-static audio_format_t out_get_format(const struct audio_stream *s)
+static audio_format_t stream_get_format(const struct audio_stream *s)
 {
 	return AUDIO_FORMAT_PCM_16_BIT;
 }
 
-static int out_set_format(struct audio_stream *s, audio_format_t format)
+static int stream_set_format(struct audio_stream *s, audio_format_t format)
 {
 	return format == AUDIO_FORMAT_PCM_16_BIT ? 0 : -ENOSYS;
 }
@@ -227,27 +350,42 @@ static int out_set_format(struct audio_stream *s, audio_format_t format)
 /* Called with out->lock held. */
 static void out_close_pcm(struct gta_stream_out *out)
 {
+	int card = out->adev->card;
+	unsigned int mm = out->route->pcm_device + 1;
+
 	if (!out->pcm)
 		return;
 	pcm_close(out->pcm);
 	out->pcm = NULL;
-	set_route(out->adev->card, out->route->mixer_ctl, 0);
+	if (out->spk_on)
+		set_fe_route(card, BE_SPEAKER, mm, false, 0);
+	if (out->hp_on)
+		set_fe_route(card, BE_HEADPHONE, mm, false, 0);
+	out->spk_on = out->hp_on = false;
 }
 
 /* Called with out->lock held. */
 static int out_open_pcm(struct gta_stream_out *out)
 {
 	struct gta_audio_device *adev = out->adev;
+	unsigned int mm = out->route->pcm_device + 1;
+	int ret;
 
-	if (adev->card < 0) {
-		adev->card = find_card();
-		if (adev->card < 0)
-			return adev->card;
-		set_speaker_gain(adev->card);
-	}
+	pthread_mutex_lock(&adev->lock);
+	ret = adev_card_ready(adev);
+	pthread_mutex_unlock(&adev->lock);
+	if (ret)
+		return ret;
+
+	out->hp_on = !!(out->devices & OUT_HEADPHONE_DEVICES);
+	out->spk_on = !out->hp_on || (out->devices & AUDIO_DEVICE_OUT_SPEAKER);
 
 	/* DPCM needs the FE routed to a BE before the FE is prepared. */
-	set_route(adev->card, out->route->mixer_ctl, 1);
+	if (out->spk_on)
+		set_fe_route(adev->card, BE_SPEAKER, mm, false, 1);
+	if (out->hp_on)
+		set_fe_route(adev->card, BE_HEADPHONE, mm, false, 1);
+
 	out->pcm = pcm_open(adev->card, out->route->pcm_device,
 			    PCM_OUT | PCM_MONOTONIC, &out->cfg);
 	if (!out->pcm || !pcm_is_ready(out->pcm)) {
@@ -256,9 +394,15 @@ static int out_open_pcm(struct gta_stream_out *out)
 		if (out->pcm)
 			pcm_close(out->pcm);
 		out->pcm = NULL;
-		set_route(adev->card, out->route->mixer_ctl, 0);
+		if (out->spk_on)
+			set_fe_route(adev->card, BE_SPEAKER, mm, false, 0);
+		if (out->hp_on)
+			set_fe_route(adev->card, BE_HEADPHONE, mm, false, 0);
+		out->spk_on = out->hp_on = false;
 		return -EIO;
 	}
+	ALOGI("output MultiMedia%u -> %s%s", mm,
+	      out->spk_on ? "speaker " : "", out->hp_on ? "headphone" : "");
 	return 0;
 }
 
@@ -272,7 +416,7 @@ static int out_standby(struct audio_stream *s)
 	return 0;
 }
 
-static int out_dump(const struct audio_stream *s, int fd)
+static int stream_dump(const struct audio_stream *s, int fd)
 {
 	return 0;
 }
@@ -282,18 +426,34 @@ static audio_devices_t out_get_device(const struct audio_stream *s)
 	return ((const struct gta_stream_out *)s)->devices;
 }
 
+static void out_route_to(struct gta_stream_out *out, audio_devices_t devices)
+{
+	pthread_mutex_lock(&out->lock);
+	if (devices && devices != out->devices) {
+		out->devices = devices;
+		/* Reopened on the next write with the new backend. */
+		out_close_pcm(out);
+	}
+	pthread_mutex_unlock(&out->lock);
+}
+
 static int out_set_device(struct audio_stream *s, audio_devices_t device)
 {
-	((struct gta_stream_out *)s)->devices = device;
+	out_route_to((struct gta_stream_out *)s, device);
 	return 0;
 }
 
 static int out_set_parameters(struct audio_stream *s, const char *kv)
 {
+	int routing = get_routing(kv);
+
+	if (routing > 0)
+		out_route_to((struct gta_stream_out *)s, (audio_devices_t)routing);
 	return 0;
 }
 
-static char *out_get_parameters(const struct audio_stream *s, const char *keys)
+static char *stream_get_parameters(const struct audio_stream *s,
+				   const char *keys)
 {
 	return strdup("");
 }
@@ -312,7 +472,7 @@ static uint32_t out_get_latency(const struct audio_stream_out *s)
 {
 	const struct gta_stream_out *out = (const struct gta_stream_out *)s;
 
-	return out->cfg.period_size * out->cfg.period_count * 1000 / OUT_RATE;
+	return out->cfg.period_size * out->cfg.period_count * 1000 / RATE;
 }
 
 static int out_set_volume(struct audio_stream_out *s, float left, float right)
@@ -324,22 +484,22 @@ static ssize_t out_write(struct audio_stream_out *s, const void *buf,
 			 size_t bytes)
 {
 	struct gta_stream_out *out = (struct gta_stream_out *)s;
-	size_t frames = bytes / OUT_FRAME_BYTES;
+	size_t frames = bytes / FRAME_BYTES;
 	int ret = 0;
 
 	pthread_mutex_lock(&out->lock);
 	if (!out->pcm)
 		ret = out_open_pcm(out);
-	if (!ret && !out->adev->master_mute) {
+	if (!ret) {
 		ret = pcm_writei(out->pcm, buf, frames);
 		if (ret < 0) {
 			ALOGW("pcm_writei: %s", pcm_get_error(out->pcm));
 			out_close_pcm(out);
 		}
 	}
-	if (ret < 0 || out->adev->master_mute)
+	if (ret < 0)
 		/* Keep the pace so the mixer thread does not spin. */
-		sleep_frames(frames, OUT_RATE);
+		sleep_frames(frames);
 	out->frames_written += frames;
 	pthread_mutex_unlock(&out->lock);
 	return bytes;
@@ -379,33 +539,28 @@ static int out_get_presentation_position(const struct audio_stream_out *s,
 }
 
 /* ------------------------------------------------------------------ */
-/* input stream (silence until the WCD937x microphones are wired)      */
+/* input stream: the BE always runs 48 kHz stereo                      */
 
 static uint32_t in_get_sample_rate(const struct audio_stream *s)
 {
-	return ((const struct gta_stream_in *)s)->rate;
+	return RATE;
 }
 
 static int in_set_sample_rate(struct audio_stream *s, uint32_t rate)
 {
-	return -ENOSYS;
+	return rate == RATE ? 0 : -ENOSYS;
 }
 
-static size_t in_frames_per_period(const struct gta_stream_in *in)
+static size_t in_channel_count(const struct gta_stream_in *in)
 {
-	return in->rate * IN_PERIOD_MS / 1000;
-}
-
-static size_t in_frame_bytes(const struct gta_stream_in *in)
-{
-	return audio_channel_count_from_in_mask(in->channels) * 2;
+	return audio_channel_count_from_in_mask(in->channels);
 }
 
 static size_t in_get_buffer_size(const struct audio_stream *s)
 {
 	const struct gta_stream_in *in = (const struct gta_stream_in *)s;
 
-	return in_frames_per_period(in) * in_frame_bytes(in);
+	return IN_PERIOD_SIZE * in_channel_count(in) * 2;
 }
 
 static audio_channel_mask_t in_get_channels(const struct audio_stream *s)
@@ -413,14 +568,50 @@ static audio_channel_mask_t in_get_channels(const struct audio_stream *s)
 	return ((const struct gta_stream_in *)s)->channels;
 }
 
-static audio_format_t in_get_format(const struct audio_stream *s)
+/* Called with in->lock held. */
+static void in_close_pcm(struct gta_stream_in *in)
 {
-	return AUDIO_FORMAT_PCM_16_BIT;
+	if (!in->pcm)
+		return;
+	pcm_close(in->pcm);
+	in->pcm = NULL;
+	set_fe_route(in->adev->card, BE_MIC, IN_PCM_DEVICE + 1, true, 0);
 }
 
-static int in_set_format(struct audio_stream *s, audio_format_t format)
+/* Called with in->lock held. */
+static int in_open_pcm(struct gta_stream_in *in)
 {
-	return format == AUDIO_FORMAT_PCM_16_BIT ? 0 : -ENOSYS;
+	struct gta_audio_device *adev = in->adev;
+	int ret;
+
+	pthread_mutex_lock(&adev->lock);
+	ret = adev_card_ready(adev);
+	pthread_mutex_unlock(&adev->lock);
+	if (ret)
+		return ret;
+
+	if (in->devices & AUDIO_DEVICE_IN_WIRED_HEADSET & ~AUDIO_DEVICE_BIT_IN)
+		apply_path(adev->card, path_headset_mic,
+			   ARRAY_LEN(path_headset_mic));
+	else
+		apply_path(adev->card, path_builtin_mic,
+			   ARRAY_LEN(path_builtin_mic));
+
+	set_fe_route(adev->card, BE_MIC, IN_PCM_DEVICE + 1, true, 1);
+	in->pcm = pcm_open(adev->card, IN_PCM_DEVICE, PCM_IN, &in->cfg);
+	if (!in->pcm || !pcm_is_ready(in->pcm)) {
+		ALOGE("pcm_open(%d,%u,in): %s", adev->card, IN_PCM_DEVICE,
+		      in->pcm ? pcm_get_error(in->pcm) : "no memory");
+		if (in->pcm)
+			pcm_close(in->pcm);
+		in->pcm = NULL;
+		set_fe_route(adev->card, BE_MIC, IN_PCM_DEVICE + 1, true, 0);
+		return -EIO;
+	}
+	ALOGI("input MultiMedia%u <- %s mic", IN_PCM_DEVICE + 1,
+	      (in->devices & AUDIO_DEVICE_IN_WIRED_HEADSET & ~AUDIO_DEVICE_BIT_IN) ?
+	      "headset" : "built-in");
+	return 0;
 }
 
 static int in_standby(struct audio_stream *s)
@@ -428,7 +619,7 @@ static int in_standby(struct audio_stream *s)
 	struct gta_stream_in *in = (struct gta_stream_in *)s;
 
 	pthread_mutex_lock(&in->lock);
-	in->standby = true;
+	in_close_pcm(in);
 	pthread_mutex_unlock(&in->lock);
 	return 0;
 }
@@ -438,9 +629,28 @@ static audio_devices_t in_get_device(const struct audio_stream *s)
 	return ((const struct gta_stream_in *)s)->devices;
 }
 
+static void in_route_to(struct gta_stream_in *in, audio_devices_t devices)
+{
+	pthread_mutex_lock(&in->lock);
+	if (devices && devices != in->devices) {
+		in->devices = devices;
+		in_close_pcm(in);
+	}
+	pthread_mutex_unlock(&in->lock);
+}
+
 static int in_set_device(struct audio_stream *s, audio_devices_t device)
 {
-	((struct gta_stream_in *)s)->devices = device;
+	in_route_to((struct gta_stream_in *)s, device);
+	return 0;
+}
+
+static int in_set_parameters(struct audio_stream *s, const char *kv)
+{
+	int routing = get_routing(kv);
+
+	if (routing > 0)
+		in_route_to((struct gta_stream_in *)s, (audio_devices_t)routing);
 	return 0;
 }
 
@@ -449,34 +659,46 @@ static int in_set_gain(struct audio_stream_in *s, float gain)
 	return 0;
 }
 
-static ssize_t in_read(struct audio_stream_in *s, void *buf, size_t bytes)
+static ssize_t in_read(struct audio_stream_in *s, void *buffer, size_t bytes)
 {
 	struct gta_stream_in *in = (struct gta_stream_in *)s;
-	size_t frames = bytes / in_frame_bytes(in);
-	struct timespec now;
-	int64_t wait_ns;
+	size_t ch = in_channel_count(in);
+	size_t frames = bytes / (ch * 2);
+	int16_t *dst = buffer;
+	void *src = buffer;
+	int ret = 0;
 
 	pthread_mutex_lock(&in->lock);
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	if (in->standby) {
-		in->next = now;
-		in->standby = false;
+	if (ch == 1) {
+		if (in->buf_frames < frames) {
+			free(in->buf);
+			in->buf = malloc(frames * FRAME_BYTES);
+			in->buf_frames = in->buf ? frames : 0;
+		}
+		src = in->buf;
 	}
-	/* Deliver silence in real time. */
-	wait_ns = ts_ns(&in->next) - ts_ns(&now);
-	if (wait_ns > 0)
-		usleep((useconds_t)(wait_ns / 1000));
-	{
-		int64_t next = ts_ns(&in->next) +
-			       (int64_t)frames * 1000000000LL / in->rate;
+	if (!in->pcm)
+		ret = in_open_pcm(in);
+	if (!ret && src) {
+		ret = pcm_readi(in->pcm, src, frames);
+		if (ret < 0) {
+			ALOGW("pcm_readi: %s", pcm_get_error(in->pcm));
+			in_close_pcm(in);
+		}
+	}
+	if (ret < 0 || !src || in->adev->mic_mute) {
+		memset(buffer, 0, bytes);
+		if (ret < 0 || !src)
+			sleep_frames(frames);
+	} else if (ch == 1) {
+		const int16_t *st = in->buf;
+		size_t i;
 
-		in->next.tv_sec = next / 1000000000LL;
-		in->next.tv_nsec = next % 1000000000LL;
+		for (i = 0; i < frames; i++)
+			dst[i] = (int16_t)(((int32_t)st[2 * i] + st[2 * i + 1]) / 2);
 	}
 	in->frames_read += frames;
 	pthread_mutex_unlock(&in->lock);
-
-	memset(buf, 0, bytes);
 	return bytes;
 }
 
@@ -489,12 +711,10 @@ static int in_get_capture_position(const struct audio_stream_in *s,
 				   int64_t *frames, int64_t *time)
 {
 	struct gta_stream_in *in = (struct gta_stream_in *)s;
-	struct timespec now;
 
 	pthread_mutex_lock(&in->lock);
-	clock_gettime(CLOCK_MONOTONIC, &now);
 	*frames = in->frames_read;
-	*time = ts_ns(&now);
+	*time = now_ns();
 	pthread_mutex_unlock(&in->lock);
 	return 0;
 }
@@ -568,29 +788,13 @@ static char *adev_get_parameters(const struct audio_hw_device *dev,
 	return strdup("");
 }
 
-static bool in_config_ok(const struct audio_config *config)
-{
-	switch (config->sample_rate) {
-	case 8000: case 11025: case 12000: case 16000: case 22050:
-	case 24000: case 32000: case 44100: case 48000:
-		break;
-	default:
-		return false;
-	}
-	if (config->format != AUDIO_FORMAT_PCM_16_BIT)
-		return false;
-	return config->channel_mask == AUDIO_CHANNEL_IN_MONO ||
-	       config->channel_mask == AUDIO_CHANNEL_IN_STEREO ||
-	       config->channel_mask == AUDIO_CHANNEL_IN_FRONT_BACK;
-}
-
 static size_t adev_get_input_buffer_size(const struct audio_hw_device *dev,
 					 const struct audio_config *config)
 {
-	if (!in_config_ok(config))
-		return 0;
-	return config->sample_rate * IN_PERIOD_MS / 1000 *
-	       audio_channel_count_from_in_mask(config->channel_mask) * 2;
+	size_t ch = audio_channel_count_from_in_mask(config->channel_mask);
+
+	/* Clients may ask at any rate; AudioFlinger resamples from 48 kHz. */
+	return IN_PERIOD_SIZE * (ch ? ch : 1) * 2;
 }
 
 static int adev_open_output_stream(struct audio_hw_device *dev,
@@ -605,10 +809,10 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
 	struct gta_stream_out *out;
 
 	*stream_out = NULL;
-	if (config->sample_rate != OUT_RATE ||
+	if (config->sample_rate != RATE ||
 	    config->format != AUDIO_FORMAT_PCM_16_BIT ||
 	    config->channel_mask != AUDIO_CHANNEL_OUT_STEREO) {
-		config->sample_rate = OUT_RATE;
+		config->sample_rate = RATE;
 		config->format = AUDIO_FORMAT_PCM_16_BIT;
 		config->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
 		return -EINVAL;
@@ -627,8 +831,8 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
 
 	out->adev = adev;
 	out->devices = devices;
-	out->cfg.channels = OUT_CHANNELS;
-	out->cfg.rate = OUT_RATE;
+	out->cfg.channels = CHANNELS;
+	out->cfg.rate = RATE;
 	out->cfg.format = PCM_FORMAT_S16_LE;
 	out->cfg.period_size = out->route->period_size;
 	out->cfg.period_count = out->route->period_count;
@@ -640,14 +844,14 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
 	out->stream.common.set_sample_rate = out_set_sample_rate;
 	out->stream.common.get_buffer_size = out_get_buffer_size;
 	out->stream.common.get_channels = out_get_channels;
-	out->stream.common.get_format = out_get_format;
-	out->stream.common.set_format = out_set_format;
+	out->stream.common.get_format = stream_get_format;
+	out->stream.common.set_format = stream_set_format;
 	out->stream.common.standby = out_standby;
-	out->stream.common.dump = out_dump;
+	out->stream.common.dump = stream_dump;
 	out->stream.common.get_device = out_get_device;
 	out->stream.common.set_device = out_set_device;
 	out->stream.common.set_parameters = out_set_parameters;
-	out->stream.common.get_parameters = out_get_parameters;
+	out->stream.common.get_parameters = stream_get_parameters;
 	out->stream.common.add_audio_effect = stream_add_effect;
 	out->stream.common.remove_audio_effect = stream_remove_effect;
 	out->stream.get_latency = out_get_latency;
@@ -657,8 +861,8 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
 	out->stream.get_next_write_timestamp = out_get_next_write_timestamp;
 	out->stream.get_presentation_position = out_get_presentation_position;
 
-	ALOGI("open output: flags 0x%x devices 0x%x -> pcm device %u",
-	      flags, devices, out->route->pcm_device);
+	ALOGI("open output: flags 0x%x devices 0x%x -> MultiMedia%u",
+	      flags, devices, out->route->pcm_device + 1);
 	*stream_out = &out->stream;
 	return 0;
 }
@@ -682,37 +886,47 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
 				  const char *address,
 				  audio_source_t source)
 {
+	struct gta_audio_device *adev = (struct gta_audio_device *)dev;
 	struct gta_stream_in *in;
 
 	*stream_in = NULL;
-	if (!in_config_ok(config)) {
-		config->sample_rate = 48000;
+	if (config->sample_rate != RATE ||
+	    config->format != AUDIO_FORMAT_PCM_16_BIT ||
+	    (config->channel_mask != AUDIO_CHANNEL_IN_MONO &&
+	     config->channel_mask != AUDIO_CHANNEL_IN_STEREO)) {
+		/* AudioFlinger retries with this and converts. */
+		if (config->channel_mask != AUDIO_CHANNEL_IN_MONO)
+			config->channel_mask = AUDIO_CHANNEL_IN_STEREO;
+		config->sample_rate = RATE;
 		config->format = AUDIO_FORMAT_PCM_16_BIT;
-		config->channel_mask = AUDIO_CHANNEL_IN_MONO;
 		return -EINVAL;
 	}
 
 	in = calloc(1, sizeof(*in));
 	if (!in)
 		return -ENOMEM;
-	in->rate = config->sample_rate;
+	in->adev = adev;
 	in->channels = config->channel_mask;
 	in->devices = devices;
-	in->standby = true;
+	in->cfg.channels = CHANNELS;
+	in->cfg.rate = RATE;
+	in->cfg.format = PCM_FORMAT_S16_LE;
+	in->cfg.period_size = IN_PERIOD_SIZE;
+	in->cfg.period_count = IN_PERIOD_COUNT;
 	pthread_mutex_init(&in->lock, NULL);
 
 	in->stream.common.get_sample_rate = in_get_sample_rate;
 	in->stream.common.set_sample_rate = in_set_sample_rate;
 	in->stream.common.get_buffer_size = in_get_buffer_size;
 	in->stream.common.get_channels = in_get_channels;
-	in->stream.common.get_format = in_get_format;
-	in->stream.common.set_format = in_set_format;
+	in->stream.common.get_format = stream_get_format;
+	in->stream.common.set_format = stream_set_format;
 	in->stream.common.standby = in_standby;
-	in->stream.common.dump = out_dump;
+	in->stream.common.dump = stream_dump;
 	in->stream.common.get_device = in_get_device;
 	in->stream.common.set_device = in_set_device;
-	in->stream.common.set_parameters = out_set_parameters;
-	in->stream.common.get_parameters = out_get_parameters;
+	in->stream.common.set_parameters = in_set_parameters;
+	in->stream.common.get_parameters = stream_get_parameters;
 	in->stream.common.add_audio_effect = stream_add_effect;
 	in->stream.common.remove_audio_effect = stream_remove_effect;
 	in->stream.set_gain = in_set_gain;
@@ -721,8 +935,8 @@ static int adev_open_input_stream(struct audio_hw_device *dev,
 	in->stream.get_capture_position = in_get_capture_position;
 	in->stream.get_active_microphones = in_get_active_microphones;
 
-	ALOGI("open input (silence): rate %u mask 0x%x devices 0x%x",
-	      in->rate, in->channels, devices);
+	ALOGI("open input: mask 0x%x devices 0x%x source %d",
+	      in->channels, devices, source);
 	*stream_in = &in->stream;
 	return 0;
 }
@@ -732,7 +946,9 @@ static void adev_close_input_stream(struct audio_hw_device *dev,
 {
 	struct gta_stream_in *in = (struct gta_stream_in *)stream;
 
+	in_standby(&stream->common);
 	pthread_mutex_destroy(&in->lock);
+	free(in->buf);
 	free(in);
 }
 
@@ -762,6 +978,7 @@ static int adev_open(const hw_module_t *module, const char *name,
 	if (!adev)
 		return -ENOMEM;
 	pthread_mutex_init(&adev->lock, NULL);
+	adev->card = -ENODEV;
 
 	adev->dev.common.tag = HARDWARE_DEVICE_TAG;
 	/* 2.0: no audio patch support, routing comes through set_parameters. */
@@ -787,10 +1004,10 @@ static int adev_open(const hw_module_t *module, const char *name,
 	adev->dev.close_input_stream = adev_close_input_stream;
 	adev->dev.dump = adev_dump;
 
-	/* The ADSP may still be booting: look the card up lazily too. */
-	adev->card = find_card();
-	if (adev->card >= 0)
-		set_speaker_gain(adev->card);
+	/* The ADSP may still be booting: the card is looked up again later. */
+	pthread_mutex_lock(&adev->lock);
+	adev_card_ready(adev);
+	pthread_mutex_unlock(&adev->lock);
 	ALOGI("opened, card %d", adev->card);
 
 	*device = &adev->dev.common;
