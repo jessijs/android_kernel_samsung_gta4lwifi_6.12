@@ -498,6 +498,17 @@
 			regulator-max-microvolt = <1232000>;
 		};
 
+		/*
+		 * No AP consumer, but the 4.19 kernel kept it always on at its
+		 * 2.4 V init voltage; candidate supply of the STK3329 ambient
+		 * light sensor that the ADSP (SSC bus 1) probes (Phase 8D).
+		 */
+		pm6125_l21: l21 {
+			regulator-min-microvolt = <2400000>;
+			regulator-max-microvolt = <2400000>;
+			regulator-always-on;
+		};
+
 		pm6125_l23: l23 {
 			regulator-min-microvolt = <3312000>;
 			regulator-max-microvolt = <3312000>;
