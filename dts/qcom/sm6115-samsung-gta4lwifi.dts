@@ -1126,7 +1126,14 @@
 	wcd937x_tx: codec@0,3 {
 		compatible = "sdw20217010a00";
 		reg = <0 3>;
-		qcom,tx-port-mapping = <1 1 2 3>;
+		/*
+		 * From the stock qcom,tx_swr_ch_map:
+		 * WCD9370 TX Port 1 (ADC1)             <=> SWR0 Port 1 (TX SWR_INPUT 0..3)
+		 * WCD9370 TX Port 2 (ADC2,3)           <=> SWR0 Port 2 (TX SWR_INPUT 4..7)
+		 * WCD9370 TX Port 3 (DMIC0..3 & MBHC)  <=> SWR0 Port 3 (TX SWR_INPUT 8..11)
+		 * WCD9370 TX Port 4 (DMIC4,5)          <=> SWR0 Port 3 (TX SWR_INPUT 8..11)
+		 */
+		qcom,tx-port-mapping = <1 2 3 3>;
 	};
 };
 
