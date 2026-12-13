@@ -1,0 +1,23 @@
+From: jessijs
+Subject: [PATCH] ASoC: codecs: lpass-rx-macro: add sm6115 compatible
+
+Backport from mainline: SM6115 has the same RX macro as SM8250 with an
+NPL clock.
+---
+ sound/soc/codecs/lpass-rx-macro.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index febbbe0..10e504a 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3947,6 +3947,9 @@ static const struct of_device_id rx_macro_dt_match[] = {
+ 		.compatible = "qcom,sc7280-lpass-rx-macro",
+ 		.data = (void *)LPASS_MACRO_FLAG_HAS_NPL_CLOCK,
+ 
++	}, {
++		.compatible = "qcom,sm6115-lpass-rx-macro",
++		.data = (void *)LPASS_MACRO_FLAG_HAS_NPL_CLOCK,
+ 	}, {
+ 		.compatible = "qcom,sm8250-lpass-rx-macro",
+ 		.data = (void *)LPASS_MACRO_FLAG_HAS_NPL_CLOCK,
