@@ -1,0 +1,51 @@
+name: Build Phase 8 sensor tools (static hexagonrpcd)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase8-tools.yml" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install ARM64 cross-compiler + meson
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu linux-libc-dev-arm64-cross meson ninja-build git >/dev/null
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Build static hexagonrpcd
+        run: |
+          git clone --depth 1 https://github.com/linux-msm/hexagonrpc.git
+          cd hexagonrpc
+          git log --oneline -1
+          # one self-contained binary for Android: link the helper library statically
+          sed -i 's/shared_library(/static_library(/' libhexagonrpc/meson.build
+          printf '%s\n' \
+            "[binaries]" \
+            "c = 'aarch64-linux-gnu-gcc'" \
+            "ar = 'aarch64-linux-gnu-ar'" \
+            "strip = 'aarch64-linux-gnu-strip'" \
+            "[built-in options]" \
+            "c_link_args = ['-static']" \
+            "[host_machine]" \
+            "system = 'linux'" \
+            "cpu_family = 'aarch64'" \
+            "cpu = 'cortex-a53'" \
+            "endian = 'little'" > cross.txt
+          meson setup build --cross-file cross.txt -Dhexagonrpcd_verbose=true --buildtype=release
+          ninja -C build
+          mkdir -p ../dist
+          cp build/hexagonrpcd/hexagonrpcd ../dist/
+          aarch64-linux-gnu-strip ../dist/hexagonrpcd
+          cd ..
+          file dist/*
+          sha256sum dist/*
+
+      - name: Upload tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase8-tools
+          path: dist/*
