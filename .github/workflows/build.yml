@@ -50,9 +50,20 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm bc bison flex libssl-dev \
-            libelf-dev libdw-dev ccache device-tree-compiler gcc-aarch64-linux-gnu \
+            libelf-dev libdw-dev libclang-dev ccache device-tree-compiler gcc-aarch64-linux-gnu \
             python3 cpio lz4 >/dev/null
           clang --version | head -1
+
+      - name: Install Rust toolchain + bindgen (Rust ashmem)
+        env:
+          RUST_VER: "1.85.0"
+          BINDGEN_VER: "0.69.5"
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VER" --component rust-src
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" install --locked bindgen-cli --version "$BINDGEN_VER"
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/bindgen" --version
 
       - name: Fetch ACK (${{ env.ACK_REF }})
         run: |
@@ -81,6 +92,7 @@ jobs:
       - name: Configure
         run: |
           cd ack
+          make O=out rustavailable
           make O=out gki_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config ../overlay/configs/gta4lwifi.fragment
           make O=out olddefconfig

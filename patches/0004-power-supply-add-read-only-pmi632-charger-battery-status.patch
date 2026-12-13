@@ -12,9 +12,9 @@ PMI632 on Samsung Galaxy Tab A7 10.4 (SM-T500, gta4lwifi):
 - "battery": status (SMB5 BATTERY_CHARGER_STATUS_1 enum, INHIBIT=0),
   health (BAT_TEMP / BAT_OV), voltage_now (ADC5 vbat_sns), FCC/FV as
   programmed by the bootloader, temp (BAT_THERM 30k NTC through the
-  stock table, 25 C if the reading is implausible: NTC open/shorted or
-  outside -20..60 C, so a replacement pack can never trigger Android's
-  over-temperature shutdown) and capacity /
+  stock table; 25 C only if the NTC is open or shorted, any real
+  reading, hot or cold, is passed on so Android's over-temperature
+  shutdown still protects the pack) and capacity /
   current_now / charge_counter from a coulomb counter on the QG ADC
   (seeded from the QG PON OCV through the stock 7040 mAh profile, or
   from the SOC kept in the stock QG SDAM slot when close to it,
@@ -514,9 +514,9 @@ index 0000000..8b2d020
 +/* Outside these the NTC is open (no/replaced pack) or shorted */
 +#define BAT_NTC_OPEN_MV			1700
 +#define BAT_NTC_SHORT_MV		40
-+/* Plausible pack temperature range, tenths of C */
-+#define BAT_TEMP_MIN_DC			(-200)
-+#define BAT_TEMP_MAX_DC			600
++/*
++ * Only an open or shorted NTC is replaced: real readings are always passed on
++ */
 +
 +static int pmi632_ntc_to_dc(int mv)
 +{
@@ -545,14 +545,14 @@ index 0000000..8b2d020
 +	chg->ntc_mv = mv;
 +	dc = pmi632_ntc_to_dc(mv);
 +	/*
-+	 * A replacement pack may have another NTC (or none). Android shuts the
-+	 * device down above 68 C, so never pass on an implausible value: the
-+	 * charger's own JEITA hardware protection keeps working regardless.
++	 * A replacement pack may have no NTC (open) or a shorted one: report
++	 * 25 C then. Any real reading, even above 60 C, goes to Android so its
++	 * over-temperature shutdown keeps protecting an overheating battery.
 +	 */
-+	if (mv >= BAT_NTC_OPEN_MV || mv <= BAT_NTC_SHORT_MV ||
-+	    dc < BAT_TEMP_MIN_DC || dc > BAT_TEMP_MAX_DC) {
++	if (mv >= BAT_NTC_OPEN_MV ||
++	    mv <= BAT_NTC_SHORT_MV) {
 +		if (!chg->ntc_warned) {
-+			dev_warn(chg->dev, "battery NTC implausible (%d mV, %d dC), reporting 25 C\n",
++			dev_warn(chg->dev, "battery NTC open or shorted (%d mV, %d dC), reporting 25 C\n",
 +				 mv, dc);
 +			chg->ntc_warned = true;
 +		}

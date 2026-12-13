@@ -70,6 +70,127 @@
 		};
 	};
 
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* Headset jack and the analog microphones (stock "wcd937x-codec") */
+	wcd937x: audio-codec {
+		compatible = "qcom,wcd9370-codec";
+		pinctrl-0 = <&wcd_reset_n>;
+		pinctrl-names = "default";
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&pm6125_l14>;
+		vdd-rxtx-supply = <&pm6125_l9>;
+		vdd-px-supply = <&pm6125_l9>;
+		vdd-mic-bias-supply = <&vph_pwr>;
+		qcom,micbias1-microvolt = <2400000>;
+		qcom,micbias2-microvolt = <2400000>;
+		qcom,micbias3-microvolt = <2400000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+		#sound-dai-cells = <1>;
+	};
+
+	sound {
+		compatible = "samsung,gta4lwifi-sndcard", "qcom,sm8250-sndcard";
+		model = "gta4lwifi";
+		pinctrl-0 = <&lpi_i2s1_active>;
+		pinctrl-names = "default";
+
+		/*
+		 * AMIC1 and AMIC3 are the two built-in microphones, AMIC2 is
+		 * the headset microphone (stock mixer paths: ADC1, ADC2/INP3
+		 * and ADC2/INP2).
+		 */
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT4", "ADC2_OUTPUT";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		speaker-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&spk_ltop>, <&spk_lbtm>,
+					    <&spk_rtop>, <&spk_rbtm>;
+			};
+		};
+
+		headphone-dai-link {
+			link-name = "Headphone Playback";
+
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+		};
+
+		mic-dai-link {
+			link-name = "Mic Capture";
+
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr0 0>, <&txmacro 0>;
+			};
+		};
+	};
+
 	reserved-memory {
 		/* stock: Samsung debug/log carve-outs, keep them untouched */
 		ss_plog@71100000 {
@@ -213,6 +334,14 @@
 		bias-disable;
 	};
 
+	/* stock wcd937x_reset_active */
+	wcd_reset_n: wcd-reset-n-state {
+		pins = "gpio92";
+		function = "gpio";
+		drive-strength = <16>;
+		output-high;
+	};
+
 	mdss_dsi_vcc_active: mdss-dsi-vcc-active-state {
 		pins = "gpio71";
 		function = "gpio";
@@ -336,6 +465,12 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-always-on;
+		};
+
+		/* WCD937x buck */
+		pm6125_l14: l14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
 		};
 
 		pm6125_l15: l15 {
@@ -764,7 +899,51 @@
  * Phase 3B: Adreno 610 GPU (uses a630_sqe.fw and a610_zap.mdt via adreno_request_fw).
  */
 &gpu {
+	/*
+	 * Audit: sm6115.dtsi gives the GPU no interconnect path. While the
+	 * interconnect sync_state was stuck (no bwmon) DDR stayed at the boot
+	 * vote; once it synced, DDR fell to the display vote (~800 MB/s) and the
+	 * UI crawled with the GPU pinned at 950 MHz. Vote GPU->DDR bandwidth per
+	 * OPP (values follow the A702 table in agatti.dtsi).
+	 */
+	interconnects = <&bimc MASTER_GRAPHICS_3D RPM_ALWAYS_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ALWAYS_TAG>;
+	interconnect-names = "gfx-mem";
 	status = "okay";
+};
+
+&gpu_opp_table {
+	opp-320000000 {
+		opp-peak-kBps = <1720000>;
+	};
+
+	opp-465000000 {
+		opp-peak-kBps = <2929000>;
+	};
+
+	opp-600000000 {
+		opp-peak-kBps = <3879000>;
+	};
+
+	opp-745000000 {
+		opp-peak-kBps = <5412000>;
+	};
+
+	opp-820000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-900000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-950000000 {
+		opp-peak-kBps = <6881000>;
+	};
+
+	opp-980000000 {
+		opp-peak-kBps = <6881000>;
+	};
 };
 
 /*
@@ -806,6 +985,177 @@
 &remoteproc_mpss {
 	firmware-name = "modem.mdt";
 	status = "okay";
+};
+
+/*
+ * Phase 7: audio. The ADSP runs the stock (APR / Elite) firmware; the APR
+ * services (q6core, q6afe, q6asm, q6adm) come from sm6115.dtsi (patch 0006,
+ * mainline backport). The protection-domain lookup is answered by the vendor
+ * pd-mapper.
+ */
+&remoteproc_adsp {
+	firmware-name = "adsp.mdt";
+	status = "okay";
+};
+
+/*
+ * Phase 7B: the four speakers. Each one has a FourSemi FS18xx amplifier on
+ * QUP SE1 I2C; all four share the LPASS primary MI2S (SD0 = playback).
+ * Names follow the stock tuning file (L/R TOP/BTM). The left/right split
+ * is the stock boot default (rotation 270: both "BTM" amplifiers on the
+ * left channel).
+ */
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	spk_rtop: amplifier@34 {
+		compatible = "foursemi,fs1818";
+		reg = <0x34>;
+		foursemi,channel = "right";
+		sound-name-prefix = "RTOP";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_ltop: amplifier@35 {
+		compatible = "foursemi,fs1818";
+		reg = <0x35>;
+		foursemi,channel = "right";
+		sound-name-prefix = "LTOP";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_lbtm: amplifier@36 {
+		compatible = "foursemi,fs1818";
+		reg = <0x36>;
+		foursemi,channel = "left";
+		sound-name-prefix = "LBTM";
+		#sound-dai-cells = <0>;
+	};
+
+	spk_rbtm: amplifier@37 {
+		compatible = "foursemi,fs1818";
+		reg = <0x37>;
+		foursemi,channel = "left";
+		sound-name-prefix = "RBTM";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&lpass_tlmm {
+	lpi_i2s1_active: lpi-i2s1-active-state {
+		sck-pins {
+			pins = "gpio6";
+			function = "i2s1_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		ws-pins {
+			pins = "gpio7";
+			function = "i2s1_ws";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio8", "gpio9";
+			function = "i2s1_data";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	lpass_tx_swr_active: lpass-tx-swr-active-state {
+		clk-pins {
+			pins = "gpio0";
+			function = "swr_tx_clk";
+			drive-strength = <10>;
+			slew-rate = <3>;
+			bias-disable;
+		};
+
+		data-pins {
+			pins = "gpio1", "gpio2";
+			function = "swr_tx_data";
+			drive-strength = <10>;
+			slew-rate = <3>;
+			bias-bus-hold;
+		};
+	};
+
+	lpass_rx_swr_active: lpass-rx-swr-active-state {
+		clk-pins {
+			pins = "gpio3";
+			function = "swr_rx_clk";
+			drive-strength = <10>;
+			slew-rate = <3>;
+			bias-disable;
+		};
+
+		data-pins {
+			pins = "gpio4", "gpio5";
+			function = "swr_rx_data";
+			drive-strength = <10>;
+			slew-rate = <3>;
+			bias-bus-hold;
+		};
+	};
+};
+
+&rxmacro {
+	status = "okay";
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&vamacro {
+	status = "okay";
+};
+
+&swr0 {
+	pinctrl-0 = <&lpass_tx_swr_active>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	/* WCD9370 TX device (stock reg <0xa 0x1170223>) */
+	wcd937x_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+		/*
+		 * From the stock qcom,tx_swr_ch_map:
+		 * WCD9370 TX Port 1 (ADC1)             <=> SWR0 Port 1 (TX SWR_INPUT 0..3)
+		 * WCD9370 TX Port 2 (ADC2,3)           <=> SWR0 Port 2 (TX SWR_INPUT 4..7)
+		 * WCD9370 TX Port 3 (DMIC0..3 & MBHC)  <=> SWR0 Port 3 (TX SWR_INPUT 8..11)
+		 * WCD9370 TX Port 4 (DMIC4,5)          <=> SWR0 Port 3 (TX SWR_INPUT 8..11)
+		 */
+		qcom,tx-port-mapping = <1 2 3 3>;
+	};
+};
+
+&swr1 {
+	pinctrl-0 = <&lpass_rx_swr_active>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	/* WCD9370 RX device (stock reg <0xa 0x1170224>) */
+	wcd937x_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+/* PRIMARY MI2S: SD0 carries the speaker stream */
+&q6afedai {
+	dai@16 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
 };
 
 &wifi {
