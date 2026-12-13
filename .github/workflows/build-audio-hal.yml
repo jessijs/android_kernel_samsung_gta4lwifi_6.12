@@ -1,0 +1,67 @@
+name: Build Phase 7D audio HAL (audio_hw_612)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths:
+      - ".github/workflows/build-audio-hal.yml"
+      - "tools/audio_hal/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      AOSP_REF: android11-release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch AOSP legacy audio HAL headers and tinyalsa
+        run: |
+          fetch() { # dir project path
+            mkdir -p "$1"
+            for i in 1 2 3 4 5; do
+              if curl -fsSL "https://android.googlesource.com/$2/+archive/refs/heads/${AOSP_REF}/$3.tar.gz" | tar -xz -C "$1"; then
+                return 0
+              fi
+              sleep $((i * 10))
+            done
+            return 1
+          }
+          fetch inc/libhardware platform/hardware/libhardware include
+          fetch inc/media platform/system/media audio/include
+          fetch inc/cutils platform/system/core libcutils/include
+          fetch inc/system platform/system/core libsystem/include
+          git clone --depth 1 https://github.com/tinyalsa/tinyalsa.git
+          git -C tinyalsa log --oneline -1
+
+      - name: Build audio.primary.bengal.so (armv7, API 30)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$BIN/armv7a-linux-androideabi30-clang"
+          mkdir -p dist
+          # tinyalsa is linked in with hidden visibility (and -Bsymbolic) so
+          # it never binds to the vendor libtinyalsa.so loaded in the same
+          # audio HAL process.
+          SRCS="tools/audio_hal/audio_hw_612.c"
+          for f in pcm.c pcm_hw.c pcm_plugin.c mixer.c mixer_hw.c mixer_plugin.c snd_card_plugin.c limits.c; do
+            [ -f "tinyalsa/src/$f" ] && SRCS="$SRCS tinyalsa/src/$f"
+          done
+          "$CC" -shared -fPIC -O2 -Wall -std=gnu11 -fvisibility=hidden \
+            -DTINYALSA_USES_PLUGINS=0 \
+            -Iinc/libhardware -Iinc/media -Iinc/cutils -Iinc/system -Itinyalsa/include \
+            $SRCS -llog -ldl \
+            -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-soname,audio.primary.bengal.so \
+            -o dist/audio.primary.bengal.so
+          "$BIN/llvm-strip" dist/audio.primary.bengal.so
+          file dist/audio.primary.bengal.so
+          "$BIN/llvm-readelf" -d dist/audio.primary.bengal.so | grep -E 'NEEDED|SONAME'
+          "$BIN/llvm-nm" -D --defined-only dist/audio.primary.bengal.so
+          ls -l dist; sha256sum dist/*
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-audio-hal-612
+          path: dist/audio.primary.bengal.so
