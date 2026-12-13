@@ -81,6 +81,15 @@ struct ctl_val {
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
+/* stock mixer_paths defaults: WCD9370 analog mic gain, decimators at 0 dB */
+static const struct ctl_val path_defaults[] = {
+	{ "ADC1 Volume", NULL, 10 },
+	{ "ADC2 Volume", NULL, 12 },
+	{ "ADC3 Volume", NULL, 10 },
+	{ "TX_DEC0 Volume", NULL, 84 },
+	{ "TX_DEC1 Volume", NULL, 84 },
+};
+
 /* stock mixer path "headphones" */
 static const struct ctl_val path_headphone[] = {
 	{ "RX_MACRO RX0 MUX", "AIF1_PB", 0 },
@@ -284,6 +293,7 @@ static int adev_card_ready(struct gta_audio_device *adev)
 		return adev->card;
 	if (!adev->paths_ready) {
 		set_speaker_gain(adev->card);
+		apply_path(adev->card, path_defaults, ARRAY_LEN(path_defaults));
 		apply_path(adev->card, path_headphone, ARRAY_LEN(path_headphone));
 		adev->paths_ready = true;
 	}
