@@ -98,9 +98,9 @@ static const struct ctl_val path_headphone[] = {
 /* stock "speaker-mic": AMIC1 (ADC1) + AMIC3 (ADC2/INP3), one per channel */
 static const struct ctl_val path_builtin_mic[] = {
 	{ "TX DEC0 MUX", "SWR_MIC", 0 },
-	{ "TX SMIC MUX0", "ADC0|SWR_MIC0", 0 },
+	{ "TX SMIC MUX0", "SWR_MIC0", 0 },
 	{ "TX DEC1 MUX", "SWR_MIC", 0 },
-	{ "TX SMIC MUX1", "ADC1|SWR_MIC4", 0 },
+	{ "TX SMIC MUX1", "SWR_MIC4", 0 },
 	{ "TX_AIF1_CAP Mixer DEC0", NULL, 1 },
 	{ "TX_AIF1_CAP Mixer DEC1", NULL, 1 },
 	{ "ADC2 MUX", "INP3", 0 },
@@ -115,9 +115,9 @@ static const struct ctl_val path_headset_mic[] = {
 	{ "ADC1_MIXER Switch", NULL, 0 },
 	{ "ADC1 Switch", NULL, 0 },
 	{ "TX DEC0 MUX", "SWR_MIC", 0 },
-	{ "TX SMIC MUX0", "ADC1|SWR_MIC4", 0 },
+	{ "TX SMIC MUX0", "SWR_MIC4", 0 },
 	{ "TX DEC1 MUX", "SWR_MIC", 0 },
-	{ "TX SMIC MUX1", "ADC1|SWR_MIC4", 0 },
+	{ "TX SMIC MUX1", "SWR_MIC4", 0 },
 	{ "TX_AIF1_CAP Mixer DEC0", NULL, 1 },
 	{ "TX_AIF1_CAP Mixer DEC1", NULL, 1 },
 	{ "ADC2 MUX", "INP2", 0 },
