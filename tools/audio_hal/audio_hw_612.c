@@ -81,13 +81,11 @@ struct ctl_val {
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-/* stock mixer_paths defaults: WCD9370 analog mic gain, decimators at 0 dB */
+/* stock mixer_paths defaults: WCD9370 analog mic gain */
 static const struct ctl_val path_defaults[] = {
 	{ "ADC1 Volume", NULL, 10 },
 	{ "ADC2 Volume", NULL, 12 },
 	{ "ADC3 Volume", NULL, 10 },
-	{ "TX_DEC0 Volume", NULL, 84 },
-	{ "TX_DEC1 Volume", NULL, 84 },
 };
 
 /* stock mixer path "headphones" */
@@ -104,20 +102,27 @@ static const struct ctl_val path_headphone[] = {
 	{ "HPHR Switch", NULL, 1 },
 };
 
-/* stock "speaker-mic": AMIC1 (ADC1) + AMIC3 (ADC2/INP3), one per channel */
+/*
+ * stock "handset-mic" (amic3): the main microphone, AMIC3 (ADC2/INP3), on
+ * both channels. AMIC1 (ADC1) is only the secondary/noise reference mic.
+ */
 static const struct ctl_val path_builtin_mic[] = {
+	{ "ADC1_MIXER Switch", NULL, 0 },
+	{ "ADC1 Switch", NULL, 0 },
 	{ "TX DEC0 MUX", "SWR_MIC", 0 },
-	{ "TX SMIC MUX0", "SWR_MIC0", 0 },
+	{ "TX SMIC MUX0", "SWR_MIC4", 0 },
 	{ "TX DEC1 MUX", "SWR_MIC", 0 },
 	{ "TX SMIC MUX1", "SWR_MIC4", 0 },
 	{ "TX_AIF1_CAP Mixer DEC0", NULL, 1 },
 	{ "TX_AIF1_CAP Mixer DEC1", NULL, 1 },
 	{ "ADC2 MUX", "INP3", 0 },
-	{ "ADC1_MIXER Switch", NULL, 1 },
 	{ "ADC2_MIXER Switch", NULL, 1 },
-	{ "ADC1 Switch", NULL, 1 },
 	{ "ADC2 Switch", NULL, 1 },
 };
+
+/* Decimator gain in dB (TX_DECn Volume 84 = 0 dB, 1 dB steps). */
+#define MIC_GAIN_PROP    "persist.vendor.audio612.mic_gain_db"
+#define MIC_GAIN_DEFAULT 12
 
 /* stock "headset-mic": AMIC2 (ADC2/INP2) on both channels */
 static const struct ctl_val path_headset_mic[] = {
@@ -284,6 +289,25 @@ static void set_speaker_gain(int card)
 	ALOGI("speaker gain %d/255", vol);
 }
 
+static void set_mic_gain(int card)
+{
+	char val[PROP_VALUE_MAX];
+	int db = MIC_GAIN_DEFAULT;
+	struct ctl_val v[2] = {
+		{ "TX_DEC0 Volume", NULL, 0 },
+		{ "TX_DEC1 Volume", NULL, 0 },
+	};
+
+	if (__system_property_get(MIC_GAIN_PROP, val) > 0) {
+		db = atoi(val);
+		if (db < -84 || db > 40)
+			db = MIC_GAIN_DEFAULT;
+	}
+	v[0].val = v[1].val = 84 + db;
+	apply_path(card, v, ARRAY_LEN(v));
+	ALOGI("mic gain %+d dB", db);
+}
+
 /* Called with adev->lock held. */
 static int adev_card_ready(struct gta_audio_device *adev)
 {
@@ -294,6 +318,7 @@ static int adev_card_ready(struct gta_audio_device *adev)
 	if (!adev->paths_ready) {
 		set_speaker_gain(adev->card);
 		apply_path(adev->card, path_defaults, ARRAY_LEN(path_defaults));
+		set_mic_gain(adev->card);
 		apply_path(adev->card, path_headphone, ARRAY_LEN(path_headphone));
 		adev->paths_ready = true;
 	}
