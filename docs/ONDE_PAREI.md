@@ -41,6 +41,8 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 ## Pendências do kernel (revisão de 12/12)
 - 🟩 Rótulo SELinux dos nós `wakeupN` (Fase 8B, 13/12).
 - 🟨 Teste da noite sem cabo (13/12, `p8d_v1`): 100%→61% em 10h47 (~3,6%/h) com 0 suspensões. Causa: AOD ligado (tela em `DOZE_SUSPEND`, nunca OFF), e o Android segura `PowerManager.SuspendLockout`; nenhum wakeup do kernel segurou. Refazer com `doze_always_on 0` (só `s2idle` em `mem_sleep`).
+- 🟩 8E: sem o AOD, a primeira suspensão travava o tablet (ADSP `sensor_process` fatal). O `hexagonrpcd` agora para 30 s depois do boot (`0f00aae`), e o USB volta depois de dormir (patch `0011`, `336e608`, boot `p8e_v2`). ⬜ teste de bateria sem cabo com AOD desligado.
+- ⬜ 8C câmera vira fase própria (decisão 13/12): traseira S5K4H7, frontal S5K5E9 (RAW), sem driver mainline; CAMSS QCM2290 só no mainline (precisa backport para o 6.12); CamX da vendor exige o driver de câmera do 4.19. Etapas: backport do CAMSS + imagem de teste (TPG), ID dos sensores via CCI, driver S5K4H7, libcamera no Android.
 - ⬜ Áudio sumiu uma vez no boot (13/12, `p8d_v1`): `va_macro` (a730000) não fez probe, sem placa de som; o reboot seguinte com a mesma imagem voltou normal. Log perdido porque o dmesg enche em menos de 30 s; aumentar `log_buf_len` no próximo build.
 - ⬜ Capacidade real da bateria (a do tablet não é OEM): medir um ciclo completo e ajustar o `charge_full` se for menor que 7040 mAh.
 - ⬜ Tela preta uma única vez no 1º boot da `p6c_v3` (luz acesa, sem imagem), nunca mais repetiu. Logs em `C:\k612\phase6\v3_blackscreen`.
