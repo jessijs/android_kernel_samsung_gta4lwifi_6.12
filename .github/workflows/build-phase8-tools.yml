@@ -22,7 +22,8 @@ jobs:
           cd hexagonrpc
           git log --oneline -1
           # one self-contained binary for Android: link the helper library statically
-          sed -i 's/shared_library(/static_library(/' libhexagonrpc/meson.build
+          # (library() honours default_library=static and still accepts soversion)
+          sed -i 's/shared_library(/library(/' libhexagonrpc/meson.build
           printf '%s\n' \
             "[binaries]" \
             "c = 'aarch64-linux-gnu-gcc'" \
@@ -35,7 +36,7 @@ jobs:
             "cpu_family = 'aarch64'" \
             "cpu = 'cortex-a53'" \
             "endian = 'little'" > cross.txt
-          meson setup build --cross-file cross.txt -Dhexagonrpcd_verbose=true --buildtype=release
+          meson setup build --cross-file cross.txt -Dhexagonrpcd_verbose=true --buildtype=release -Ddefault_library=static
           ninja -C build
           mkdir -p ../dist
           cp build/hexagonrpcd/hexagonrpcd ../dist/
