@@ -35,6 +35,14 @@
 #include "pmi632.dtsi"
 
 / {
+	model = "Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500)";
+	compatible = "samsung,gta4lwifi", "qcom,sm6115";
+	chassis-type = "tablet";
+
+	/* stock: the bootloader picks the base DTB by msm-id, board-id <0 0> */
+	qcom,msm-id = <0x1a1 0x10000>, <0x1bc 0x10000>;
+	qcom,board-id = <0 0>;
+
 	/*
 	 * Phase 9: camera rails. The T500 has no PM8008 (nothing answers at
 	 * 0x08); the stock overlay also lists GPIO enables for slot 0:
@@ -67,14 +75,6 @@
 		gpio = <&tlmm 93 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
-
-	model = "Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500)";
-	compatible = "samsung,gta4lwifi", "qcom,sm6115";
-	chassis-type = "tablet";
-
-	/* stock: the bootloader picks the base DTB by msm-id, board-id <0 0> */
-	qcom,msm-id = <0x1a1 0x10000>, <0x1bc 0x10000>;
-	qcom,board-id = <0 0>;
 
 	aliases {
 		mmc0 = &sdhc_1;
