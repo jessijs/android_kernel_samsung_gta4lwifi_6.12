@@ -6,8 +6,8 @@ s5k4h7 is a V4L2 sensor driver with the stock CamX tables (3264x2448\nRAW10, 4 l
 
 ---
 diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
---- a/drivers/media/i2c/Kconfig	2026-12-14 11:05:05.862845533 -0300
-+++ b/drivers/media/i2c/Kconfig	2026-12-14 11:05:06.483863588 -0300
+--- a/drivers/media/i2c/Kconfig	2026-12-14 12:09:22.138389033 -0300
++++ b/drivers/media/i2c/Kconfig	2026-12-14 12:09:22.854668375 -0300
 @@ -679,6 +679,23 @@
  	  This is a V4L2 sensor driver for Samsung S5C73M3
  	  8 Mpixel camera.
@@ -33,8 +33,8 @@ diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
  	tristate "Samsung S5K5BAF sensor support"
  	help
 diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
---- a/drivers/media/i2c/Makefile	2026-12-14 11:05:06.450845490 -0300
-+++ b/drivers/media/i2c/Makefile	2026-12-14 11:05:06.483960988 -0300
+--- a/drivers/media/i2c/Makefile	2026-12-14 12:09:22.826389266 -0300
++++ b/drivers/media/i2c/Makefile	2026-12-14 12:09:22.854735175 -0300
 @@ -119,6 +119,8 @@
  obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
  obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
@@ -46,8 +46,8 @@ diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
  obj-$(CONFIG_VIDEO_SAA6752HS) += saa6752hs.o
 diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 --- a/drivers/media/i2c/s5k-ident.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 11:05:06.462845490 -0300
-@@ -0,0 +1,202 @@
++++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 12:09:22.842119871 -0300
+@@ -0,0 +1,303 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Samsung S5K camera sensor identification (gta4lwifi bring-up).
@@ -69,11 +69,109 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +#define S5K_NUM_SUPPLIES ARRAY_SIZE(s5k_supply_names)
 +
 +struct s5k_ident {
++	struct i2c_client *client;
 +	struct clk *mclk;
 +	struct gpio_desc *reset;
 +	struct gpio_desc *standby;
 +	struct regulator_bulk_data supplies[S5K_NUM_SUPPLIES];
++	bool rails_on, mclk_on;
 +};
++
++static int s5k_read_id_on(struct i2c_adapter *adap, u16 addr7, u16 *id);
++static void s5k_scan(struct i2c_client *client, int lvl);
++
++/*
++ * Bring-up knobs in /sys/bus/i2c/devices/<dev>/: rails, mclk (rate in Hz,
++ * 0 = off), reset (1 = asserted), pwdn, and scan (write anything: log every
++ * address that answers on this bus and the alternative one).
++ */
++static ssize_t rails_store(struct device *dev, struct device_attribute *a,
++			   const char *buf, size_t n)
++{
++	struct s5k_ident *s = dev_get_drvdata(dev);
++	bool on;
++	int ret = kstrtobool(buf, &on);
++
++	if (ret)
++		return ret;
++	if (on && !s->rails_on)
++		ret = regulator_bulk_enable(S5K_NUM_SUPPLIES, s->supplies);
++	else if (!on && s->rails_on)
++		ret = regulator_bulk_disable(S5K_NUM_SUPPLIES, s->supplies);
++	if (!ret)
++		s->rails_on = on;
++	return ret ?: n;
++}
++static DEVICE_ATTR_WO(rails);
++
++static ssize_t mclk_store(struct device *dev, struct device_attribute *a,
++			  const char *buf, size_t n)
++{
++	struct s5k_ident *s = dev_get_drvdata(dev);
++	unsigned long rate;
++	int ret = kstrtoul(buf, 0, &rate);
++
++	if (ret)
++		return ret;
++	if (s->mclk_on) {
++		clk_disable_unprepare(s->mclk);
++		s->mclk_on = false;
++	}
++	if (!rate)
++		return n;
++	ret = clk_set_rate(s->mclk, rate);
++	if (!ret)
++		ret = clk_prepare_enable(s->mclk);
++	if (!ret)
++		s->mclk_on = true;
++	dev_info(dev, "mclk %lu Hz: %d\n", clk_get_rate(s->mclk), ret);
++	return ret ?: n;
++}
++static DEVICE_ATTR_WO(mclk);
++
++static ssize_t reset_store(struct device *dev, struct device_attribute *a,
++			   const char *buf, size_t n)
++{
++	struct s5k_ident *s = dev_get_drvdata(dev);
++	bool v;
++	int ret = kstrtobool(buf, &v);
++
++	if (ret)
++		return ret;
++	gpiod_set_value_cansleep(s->reset, v);
++	return n;
++}
++static DEVICE_ATTR_WO(reset);
++
++static ssize_t pwdn_store(struct device *dev, struct device_attribute *a,
++			  const char *buf, size_t n)
++{
++	struct s5k_ident *s = dev_get_drvdata(dev);
++	bool v;
++	int ret = kstrtobool(buf, &v);
++
++	if (ret)
++		return ret;
++	gpiod_set_value_cansleep(s->standby, v);
++	return n;
++}
++static DEVICE_ATTR_WO(pwdn);
++
++static ssize_t scan_store(struct device *dev, struct device_attribute *a,
++			  const char *buf, size_t n)
++{
++	struct s5k_ident *s = dev_get_drvdata(dev);
++
++	s5k_scan(s->client, -1);
++	return n;
++}
++static DEVICE_ATTR_WO(scan);
++
++static struct attribute *s5k_attrs[] = {
++	&dev_attr_rails.attr, &dev_attr_mclk.attr, &dev_attr_reset.attr,
++	&dev_attr_pwdn.attr, &dev_attr_scan.attr, NULL,
++};
++ATTRIBUTE_GROUPS(s5k);
 +
 +static int s5k_read_id_on(struct i2c_adapter *adap, u16 addr7, u16 *id)
 +{
@@ -171,6 +269,8 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
 +	if (!s)
 +		return -ENOMEM;
++	s->client = client;
++	i2c_set_clientdata(client, s);
 +
 +	for (i = 0; i < S5K_NUM_SUPPLIES; i++)
 +		s->supplies[i].supply = s5k_supply_names[i];
@@ -243,6 +343,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +	.driver = {
 +		.name = "s5k-ident",
 +		.of_match_table = s5k_ident_of_match,
++		.dev_groups = s5k_groups,
 +	},
 +	.probe = s5k_ident_probe,
 +};
@@ -252,7 +353,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +MODULE_LICENSE("GPL");
 diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 --- a/drivers/media/i2c/s5k4h7.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 11:05:06.474554489 -0300
++++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 12:09:22.842389271 -0300
 @@ -0,0 +1,619 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
