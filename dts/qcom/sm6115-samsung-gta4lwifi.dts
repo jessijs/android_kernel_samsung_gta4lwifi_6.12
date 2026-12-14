@@ -354,13 +354,13 @@
 			cam_front: camera@10 {
 				compatible = "samsung,s5k5e9-ident";
 				reg = <0x10>;
-				clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
-				assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
-				assigned-clock-rates = <19200000>;
+				/*
+				 * Every stock sensor slot takes GCC_CAMSS_MCLK0_CLK, so the
+				 * front sensor shares MCLK0 (gpio20, muxed by the rear node).
+				 */
+				clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
 				reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
 				standby-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
-				pinctrl-0 = <&cam_mclk1_default>;
-				pinctrl-names = "default";
 				vio-supply = <&cam_vio>;
 				vana-supply = <&cam_vana>;
 				vdig-supply = <&cam_vdig>;
