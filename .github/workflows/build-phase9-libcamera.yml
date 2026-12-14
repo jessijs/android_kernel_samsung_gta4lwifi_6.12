@@ -102,9 +102,9 @@ jobs:
           python3 - <<'PY'
           p = 'src/libcamera/ipa_manager.cpp'
           s = open(p).read()
-          old = '#else\n\treturn false;\n#endif\n}'
+          old = 'bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const\n{\n'
           assert s.count(old) == 1
-          open(p, 'w').write(s.replace(old, '#else\n\treturn true;\n#endif\n}'))
+          open(p, 'w').write(s.replace(old, old + '\treturn true;\t/* gta4lwifi: no crypto library, trust our own IPAs */\n'))
           PY
           git diff --stat
           meson setup build --cross-file ../cross.txt --buildtype=release -Dwerror=false --prefix=$PREFIX --libdir=lib \
