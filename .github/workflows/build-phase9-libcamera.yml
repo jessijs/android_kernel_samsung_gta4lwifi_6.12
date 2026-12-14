@@ -106,6 +106,9 @@ jobs:
           assert s.count(old) == 1
           open(p, 'w').write(s.replace(old, old + '\treturn true;\t/* gta4lwifi: no crypto library, trust our own IPAs */\n'))
           PY
+          # gta4lwifi's "reserved" dma-heap is a 16 MiB CMA pool that is already
+          # full; let the soft ISP output come from the system heap instead
+          sed -i '/"\/dev\/dma_heap\/reserved"/d' src/libcamera/dma_buf_allocator.cpp
           git diff --stat
           meson setup build --cross-file ../cross.txt --buildtype=release -Dwerror=false --prefix=$PREFIX --libdir=lib \
             --sysconfdir=$PREFIX/etc --datadir=$PREFIX/share --libexecdir=$PREFIX/libexec \
