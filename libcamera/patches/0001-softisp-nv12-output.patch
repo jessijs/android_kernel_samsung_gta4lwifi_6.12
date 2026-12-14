@@ -1,0 +1,125 @@
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 91867ba..0145aff 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -11,6 +11,10 @@
+ 
+ #include "debayer_cpu.h"
+ 
++#if HAVE_SOFTISP_NV12
++#include <libyuv/convert_from_argb.h>
++#endif
++
+ #include <algorithm>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+@@ -438,7 +442,11 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ 						   formats::ARGB8888,
+ 						   formats::BGR888,
+ 						   formats::XBGR8888,
+-						   formats::ABGR8888 };
++						   formats::ABGR8888,
++#if HAVE_SOFTISP_NV12
++						   formats::NV12,
++#endif
++	};
+ 
+ 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
+ 	    bayerFormat.packing == BayerFormat::Packing::None &&
+@@ -658,6 +666,7 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
+ 	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
+ 		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
++	nv12Out_ = outputCfg.pixelFormat == formats::NV12;
+ 
+ 	if (!outSizeRange.contains(outputCfg.size) || outputConfig_.stride != outputCfg.stride) {
+ 		LOG(Debayer, Error)
+@@ -667,8 +676,21 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		return -EINVAL;
+ 	}
+ 
++	PixelFormat debayerFormat = outputCfg.pixelFormat;
++	if (nv12Out_) {
++		/* Debayer into an XRGB8888 scratch frame, convert in process() */
++		debayerFormat = formats::XRGB8888;
++		nv12Stride_ = outputConfig_.stride;
++		unsigned int rgbFrameSize;
++		std::tie(outputConfig_.stride, rgbFrameSize) =
++			strideAndFrameSize(debayerFormat, outputCfg.size);
++		rgbScratch_.resize(rgbFrameSize);
++	} else {
++		rgbScratch_.clear();
++	}
++
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+-				      outputCfg.pixelFormat,
++				      debayerFormat,
+ 				      ccmEnabled);
+ 	if (ret != 0)
+ 		return -EINVAL;
+@@ -1076,10 +1098,11 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+ 
++	uint8_t *dst = nv12Out_ ? rgbScratch_.data() : out.planes()[0].data();
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
++				     in.planes()[0].data(), dst);
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1088,6 +1111,20 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		});
+ 	}
+ 
++#if HAVE_SOFTISP_NV12
++	if (nv12Out_) {
++		uint8_t *y = out.planes()[0].data();
++		uint8_t *uv = out.planes().size() > 1
++				      ? out.planes()[1].data()
++				      : y + nv12Stride_ * window_.height;
++		/* libcamera XRGB8888 is B, G, R, X in memory: libyuv "ARGB" */
++		libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
++				   y, nv12Stride_, uv, nv12Stride_,
++				   window_.width, window_.height);
++		for (unsigned int i = 0; i < out.planes().size(); i++)
++			metadata.planes()[i].bytesused = out.planes()[i].size();
++	} else
++#endif
+ 	metadata.planes()[0].bytesused = out.planes()[0].size();
+ 
+ 	dmaSyncers.clear();
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index ae57089..fca2250 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -154,6 +154,10 @@ private:
+ 	debayerFn debayer2_;
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
++	/* NV12 output: debayer to XRGB8888 in rgbScratch_, then convert */
++	bool nv12Out_ = false;
++	unsigned int nv12Stride_ = 0;
++	std::vector<uint8_t> rgbScratch_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
+diff --git a/src/libcamera/software_isp/meson.build b/src/libcamera/software_isp/meson.build
+index 15f9e40..81195ee 100644
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -27,6 +27,12 @@ libcamera_internal_sources += files([
+     'swstats_cpu.cpp',
+ ])
+ 
++# NV12 output (RGB debayer + libyuv conversion), needed by the Android HAL
++if libyuv_dep.found()
++    config_h.set('HAVE_SOFTISP_NV12', 1)
++    libcamera_deps += [libyuv_dep]
++endif
++
+ if mesa_works
+     config_h.set('HAVE_DEBAYER_EGL', 1)
+     libcamera_internal_sources += files([

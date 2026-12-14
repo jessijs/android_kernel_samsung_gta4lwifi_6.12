@@ -95,6 +95,7 @@ jobs:
         run: |
           git clone -q https://git.libcamera.org/libcamera/libcamera.git lcsrc
           cd lcsrc
+          git checkout -q cc00c969   # pinned: the patches below are made against it
           git log --oneline -1
           for p in ../libcamera/patches/*.patch; do [ -f "$p" ] && { echo "apply $p"; git apply "$p"; }; done
           # Bionic has no pthread_setaffinity_np: use the thread's tid
@@ -133,7 +134,7 @@ jobs:
         run: |
           mkdir -p dist
           cp $TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so stage$PREFIX/lib/ 2>/dev/null || true
-          mkdir -p stage$PREFIX/etc && cp libcamera/camera_hal.yaml stage$PREFIX/etc/
+          mkdir -p stage$PREFIX/etc/libcamera && cp libcamera/camera_hal.yaml stage$PREFIX/etc/libcamera/
           find stage -type f | sort | head -100
           tar -C stage -czf dist/libcamera-android.tar.gz . 2>/dev/null || true
           find stage -name '*.so*' -type f -exec $TC/bin/llvm-readelf -d {} \; 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' | sort | uniq -c | head -40
