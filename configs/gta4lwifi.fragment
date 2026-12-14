@@ -264,3 +264,5 @@ CONFIG_I2C_QCOM_CCI=y
 # Phase 9.2: /dev/i2c-* for bus scans, and the S5K chip ID probe (patch 0014)
 CONFIG_I2C_CHARDEV=y
 CONFIG_VIDEO_S5K_IDENT=y
+# Phase 9.3: rear camera sensor driver (patch 0014)
+CONFIG_VIDEO_S5K4H7=y

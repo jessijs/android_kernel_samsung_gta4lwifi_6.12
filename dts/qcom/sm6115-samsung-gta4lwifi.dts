@@ -311,10 +311,11 @@
 			/*
 			 * Rear S5K4H7, slot 0 of the stock overlay: CCI master 0,
 			 * 7-bit address 0x10 (0x20 in CamX), MCLK0 19.2 MHz,
-			 * reset gpio18. Chip ID probe only for now.
+			 * reset gpio18 (chip ID 0x487b confirmed in p9c_v1).
+			 * CSIPHY1, 4 lanes, as the stock csiphy-sd-index 1.
 			 */
 			cam_rear: camera@10 {
-				compatible = "samsung,s5k4h7-ident";
+				compatible = "samsung,s5k4h7";
 				reg = <0x10>;
 				clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
 				assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
@@ -325,6 +326,16 @@
 				vio-supply = <&cam_vio>;
 				vana-supply = <&cam_vana>;
 				vdig-supply = <&cam_vdig>;
+				orientation = <1>;	/* back */
+				rotation = <270>;
+
+				port {
+					cam_rear_ep: endpoint {
+						data-lanes = <1 2 3 4>;
+						link-frequencies = /bits/ 64 <367200000>;
+						remote-endpoint = <&camss_csiphy1_ep>;
+					};
+				};
 			};
 		};
 
@@ -333,6 +344,27 @@
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+			/*
+			 * Front S5K5E9 chip ID probe. Stock slot 2: MCLK1 gpio21
+			 * 24 MHz, reset gpio19, same rails, CCI master 0 at the rear
+			 * sensor's address, so try this bus and then bus 0.
+			 */
+			cam_front: camera@10 {
+				compatible = "samsung,s5k5e9-ident";
+				reg = <0x10>;
+				clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+				assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+				assigned-clock-rates = <24000000>;
+				reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
+				pinctrl-0 = <&cam_mclk1_default>;
+				pinctrl-names = "default";
+				vio-supply = <&cam_vio>;
+				vana-supply = <&cam_vana>;
+				vdig-supply = <&cam_vdig>;
+				samsung,alt-i2c-bus = <&cci_i2c0>;
+				samsung,alt-addr = <0x10>;
+			};
 		};
 	};
 
@@ -401,6 +433,11 @@
 
 			port@1 {
 				reg = <1>;
+
+				camss_csiphy1_ep: endpoint {
+					data-lanes = <0 1 2 3>;
+					remote-endpoint = <&cam_rear_ep>;
+				};
 			};
 		};
 	};
@@ -552,6 +589,14 @@
 	/* Phase 9: rear camera MCLK0 (gpio20), as the 4.19 cam_sensor_mclk0 */
 	cam_mclk0_default: cam-mclk0-default-state {
 		pins = "gpio20";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Phase 9: front camera MCLK1 (gpio21) */
+	cam_mclk1_default: cam-mclk1-default-state {
+		pins = "gpio21";
 		function = "cam_mclk";
 		drive-strength = <2>;
 		bias-disable;
