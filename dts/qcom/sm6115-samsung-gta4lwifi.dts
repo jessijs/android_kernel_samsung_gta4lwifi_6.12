@@ -65,6 +65,7 @@
 		regulator-max-microvolt = <2800000>;
 		gpio = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		vin-supply = <&cam_vio>;
 	};
 
 	cam_vdig: regulator-cam-vdig {
@@ -74,6 +75,23 @@
 		regulator-max-microvolt = <1050000>;
 		gpio = <&tlmm 93 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		vin-supply = <&cam_vana>;
+	};
+
+	/*
+	 * Front camera module enable (stock "CAM_PWDN2", gpio66): with it high the
+	 * Hi-556 and its EEPROM answer. Chained after vio, vana and vdig, so one
+	 * supply powers the whole front module in the stock order.
+	 */
+	cam_front_en: regulator-cam-front-en {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_en";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 66 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <2000>;
+		vin-supply = <&cam_vdig>;
 	};
 
 	aliases {
@@ -337,6 +355,36 @@
 					};
 				};
 			};
+
+			/*
+			 * Front camera: Hynix Hi-556 (found at 0x28 in p9h_v1; the
+			 * vendor's hi556_front module uses slave 0x50, ID 0x0556 at
+			 * 0x0f16). MCLK1 gpio21 19.2 MHz, reset gpio19, CSIPHY2,
+			 * 2 lanes (stock csiphy-sd-index 2, laneAssign 0x10).
+			 */
+			cam_front: camera@28 {
+				compatible = "hynix,hi556";
+				reg = <0x28>;
+				clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+				clock-names = "clk";
+				assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+				assigned-clock-rates = <19200000>;
+				clock-frequency = <19200000>;
+				reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
+				pinctrl-0 = <&cam_mclk1_default>;
+				pinctrl-names = "default";
+				avdd-supply = <&cam_front_en>;
+				orientation = <0>;	/* front */
+				rotation = <270>;
+
+				port {
+					cam_front_ep: endpoint {
+						data-lanes = <1 2>;
+						link-frequencies = /bits/ 64 <437000000>;
+						remote-endpoint = <&camss_csiphy2_ep>;
+					};
+				};
+			};
 		};
 
 		cci_i2c1: i2c-bus@1 {
@@ -344,29 +392,6 @@
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-
-			/*
-			 * Front S5K5E9 chip ID probe. Stock slot 2: MCLK1 gpio21,
-			 * reset gpio19, PWDN gpio66, same rails; the CamX power
-			 * sequence runs MCLK at 19.2 MHz. CCI master 0 at the rear
-			 * sensor's address, so try this bus and then bus 0.
-			 */
-			cam_front: camera@10 {
-				compatible = "samsung,s5k5e9-ident";
-				reg = <0x10>;
-				/*
-				 * Every stock sensor slot takes GCC_CAMSS_MCLK0_CLK, so the
-				 * front sensor shares MCLK0 (gpio20, muxed by the rear node).
-				 */
-				clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
-				reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
-				standby-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
-				vio-supply = <&cam_vio>;
-				vana-supply = <&cam_vana>;
-				vdig-supply = <&cam_vdig>;
-				samsung,alt-i2c-bus = <&cci_i2c0>;
-				samsung,alt-addr = <0x10>;
-			};
 		};
 	};
 
@@ -377,12 +402,13 @@
 		      <0x0 0x5c75000 0x0 0x1000>,
 		      <0x0 0x5c52000 0x0 0x1000>,
 		      <0x0 0x5c53000 0x0 0x1000>,
+		      <0x0 0x5c54000 0x0 0x1000>,
 		      <0x0 0x5c66000 0x0 0x400>,
 		      <0x0 0x5c68000 0x0 0x400>,
 		      <0x0 0x5c6f000 0x0 0x4000>,
 		      <0x0 0x5c76000 0x0 0x4000>;
 		reg-names = "top", "csid0", "csid1", "csiphy0", "csiphy1",
-			    "csitpg0", "csitpg1", "vfe0", "vfe1";
+			    "csiphy2", "csitpg0", "csitpg1", "vfe0", "vfe1";
 		clocks = <&gcc GCC_CAMERA_AHB_CLK>,
 			 <&gcc GCC_CAMSS_AXI_CLK>,
 			 <&gcc GCC_CAMSS_NRT_AXI_CLK>,
@@ -393,6 +419,8 @@
 			 <&gcc GCC_CAMSS_CSI0PHYTIMER_CLK>,
 			 <&gcc GCC_CAMSS_CPHY_1_CLK>,
 			 <&gcc GCC_CAMSS_CSI1PHYTIMER_CLK>,
+			 <&gcc GCC_CAMSS_CPHY_2_CLK>,
+			 <&gcc GCC_CAMSS_CSI2PHYTIMER_CLK>,
 			 <&gcc GCC_CAMSS_TOP_AHB_CLK>,
 			 <&gcc GCC_CAMSS_TFE_0_CLK>,
 			 <&gcc GCC_CAMSS_TFE_0_CPHY_RX_CLK>,
@@ -400,18 +428,20 @@
 			 <&gcc GCC_CAMSS_TFE_1_CPHY_RX_CLK>;
 		clock-names = "ahb", "axi", "camnoc_nrt_axi", "camnoc_rt_axi",
 			      "csi0", "csi1", "csiphy0", "csiphy0_timer",
-			      "csiphy1", "csiphy1_timer", "top_ahb", "vfe0",
+			      "csiphy1", "csiphy1_timer", "csiphy2",
+			      "csiphy2_timer", "top_ahb", "vfe0",
 			      "vfe0_cphy_rx", "vfe1", "vfe1_cphy_rx";
 		interrupts = <GIC_SPI 210 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 212 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 72 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 73 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 74 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 309 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 310 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 211 IRQ_TYPE_EDGE_RISING>,
 			     <GIC_SPI 213 IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "csid0", "csid1", "csiphy0", "csiphy1",
-				  "csitpg0", "csitpg1", "vfe0", "vfe1";
+				  "csiphy2", "csitpg0", "csitpg1", "vfe0", "vfe1";
 		interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
 				 &config_noc SLAVE_CAMERA_CFG RPM_ACTIVE_TAG>,
 				<&mmrt_virt MASTER_CAMNOC_HF RPM_ALWAYS_TAG
@@ -439,6 +469,15 @@
 				camss_csiphy1_ep: endpoint {
 					data-lanes = <0 1 2 3>;
 					remote-endpoint = <&cam_rear_ep>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+
+				camss_csiphy2_ep: endpoint {
+					data-lanes = <0 1>;
+					remote-endpoint = <&cam_front_ep>;
 				};
 			};
 		};

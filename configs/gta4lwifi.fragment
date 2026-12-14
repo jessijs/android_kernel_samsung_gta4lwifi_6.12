@@ -266,3 +266,5 @@ CONFIG_I2C_CHARDEV=y
 CONFIG_VIDEO_S5K_IDENT=y
 # Phase 9.3: rear camera sensor driver (patch 0014)
 CONFIG_VIDEO_S5K4H7=y
+# Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
+CONFIG_VIDEO_HI556=y

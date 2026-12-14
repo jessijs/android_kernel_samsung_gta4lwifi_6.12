@@ -1,0 +1,59 @@
+From: jessijs <jessijs@users.noreply.github.com>
+Subject: [PATCH] media: qcom: camss: third CSIPHY on SM6115; hi556: OF match
+
+The SM6115 in the Galaxy Tab A7 (gta4lwifi) has a third CSI PHY at
+0x5c54000 (IRQ 74) that the QCM2290 resources leave out; the front
+camera sits on it. The Hynix Hi-556 front sensor driver only had an ACPI
+match; give it an OF one so the DT node binds.
+
+---
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -547,8 +547,25 @@
+ 			.id = 1,
+ 			.hw_ops = &csiphy_ops_3ph_1_0,
+ 			.formats = &csiphy_formats_sdm845
+ 		}
+-	}
++	},
++
++	/* CSIPHY2 (SM6115 has a third PHY, used by the gta4lwifi front camera) */
++	{
++		.regulators = { "vdd-csiphy-1p2", "vdd-csiphy-1p8" },
++		.clock = { "top_ahb", "ahb", "csiphy2", "csiphy2_timer" },
++		.clock_rate = { { 0 },
++				{ 0 },
++				{ 240000000, 341330000, 384000000 },
++				{ 100000000, 200000000, 268800000 }  },
++		.reg = { "csiphy2" },
++		.interrupt = { "csiphy2" },
++		.csiphy = {
++			.id = 2,
++			.hw_ops = &csiphy_ops_3ph_1_0,
++			.formats = &csiphy_formats_sdm845
++		}
++	}
+ };
+
+ static const struct camss_subdev_resources csid_res_2290[] = {
+diff --git a/drivers/media/i2c/hi556.c b/drivers/media/i2c/hi556.c
+--- a/drivers/media/i2c/hi556.c
++++ b/drivers/media/i2c/hi556.c
+@@ -1437,9 +1437,16 @@
+ #endif
+
++static const struct of_device_id hi556_of_match[] = {
++	{ .compatible = "hynix,hi556" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hi556_of_match);
++
+ static struct i2c_driver hi556_i2c_driver = {
+ 	.driver = {
+ 		.name = "hi556",
+ 		.acpi_match_table = ACPI_PTR(hi556_acpi_ids),
++		.of_match_table = hi556_of_match,
+ 		.pm = pm_sleep_ptr(&hi556_pm_ops),
+ 	},
+ 	.probe = hi556_probe,
