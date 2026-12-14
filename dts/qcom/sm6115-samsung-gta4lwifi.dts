@@ -497,6 +497,23 @@
 		};
 	};
 
+	/* Phase 9: PM8008 reset (gpio26) and interrupt (gpio25), stock pinctrl */
+	pm8008_default: pm8008-default-state {
+		reset-pins {
+			pins = "gpio26";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		irq-pins {
+			pins = "gpio25";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	/* Phase 9: CCI pins, same as the 4.19 DT (gpio22/23, gpio29/30) */
 	cci0_default: cci0-default-state {
 		pins = "gpio22", "gpio23";
@@ -1169,6 +1186,72 @@
 		foursemi,channel = "left";
 		sound-name-prefix = "RBTM";
 		#sound-dai-cells = <0>;
+	};
+
+	/*
+	 * Phase 9: PM8008 camera PMIC, as in the stock DT (same SE1 bus,
+	 * 0x08/0x09, reset on gpio26, interrupt on gpio25). Its LDOs feed
+	 * the camera sensors: l2 vdig rear, l4 vana rear, l7 vio.
+	 * Not sure yet that the T500 has one: probing it tells.
+	 */
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+		interrupts-extended = <&tlmm 25 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&pm8008_default>;
+		pinctrl-names = "default";
+
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&pm8008 0 0 2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#thermal-sensor-cells = <0>;
+
+		regulators {
+			pm8008_l1: ldo1 {
+				regulator-name = "pm8008_l1";
+				regulator-min-microvolt = <528000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			pm8008_l2: ldo2 {
+				regulator-name = "pm8008_l2";
+				regulator-min-microvolt = <528000>;
+				regulator-max-microvolt = <1056000>;
+			};
+
+			pm8008_l3: ldo3 {
+				regulator-name = "pm8008_l3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l4: ldo4 {
+				regulator-name = "pm8008_l4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l5: ldo5 {
+				regulator-name = "pm8008_l5";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l6: ldo6 {
+				regulator-name = "pm8008_l6";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l7: ldo7 {
+				regulator-name = "pm8008_l7";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
 	};
 };
 
