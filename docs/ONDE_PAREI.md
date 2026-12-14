@@ -64,3 +64,12 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 - `ramoops@71300000` usa `ecc-size = <16>` e `mem-type = <0>` (write-combine, evitando Alignment Fault em `/dev/pmsg0`). O `probe-init` copia `/sys/fs/pstore/*` para `cache:/k612/pstore_*.log` a cada boot 6.12.
 - MTP + adb funcionando desde a Fase 6 (Type-C em modo duplo). Backup antigo do `persist.sys.usb.config` em `C:\k612\run29\persistent_properties.bak`.
 - Para voltar ao normal: gravar `boot_backup.img` e `dtbo_backup.img` (backups em `C:\k612`).
+
+## Fase 9: câmeras (`6.12-phase9-camera`)
+
+- 🟩 9.1: driver CAMSS do Linux 6.18 compila no 6.12 e sobe no tablet (boot `p9a_v1`).
+- 🟩 9.2: T500 não tem PM8008; câmera traseira S5K4H7 responde no CCI 0 com o ID `0x487B` (boot `p9c_v1`, energia pelos GPIO 26/83/93).
+- 🟨 9.3: driver V4L2 do S5K4H7 com as tabelas de registros da vendor, captura RAW.
+- ⬜ 9.4: câmera frontal S5K5E9 (no overlay stock ela usa o CSIPHY 2, que o QCM2290 não tem).
+- ⬜ 9.5: libcamera no Android (app de câmera).
+- Pendências para a Fase 10: USB solta quando o tablet dorme com cabo; "Carregando" com corrente negativa na porta do PC; som de carregamento picotado no primeiro som depois de acordar.
