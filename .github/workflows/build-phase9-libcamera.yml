@@ -96,6 +96,16 @@ jobs:
           for p in ../libcamera/patches/*.patch; do [ -f "$p" ] && { echo "apply $p"; git apply "$p"; }; done
           # Bionic has no pthread_setaffinity_np: use the thread's tid
           sed -i 's/pthread_setaffinity_np(thread_.native_handle(), /sched_setaffinity(pthread_gettid_np(thread_.native_handle()), /' src/libcamera/base/thread.cpp
+          # No gnutls/libcrypto here, so IPA signatures cannot be checked and every
+          # IPA would run isolated in a forked proxy (clone3 fails under Android).
+          # Trust the IPA modules built together with this libcamera instead.
+          python3 - <<'PY'
+          p = 'src/libcamera/ipa_manager.cpp'
+          s = open(p).read()
+          old = '#else\n\treturn false;\n#endif\n}'
+          assert s.count(old) == 1
+          open(p, 'w').write(s.replace(old, '#else\n\treturn true;\n#endif\n}'))
+          PY
           git diff --stat
           meson setup build --cross-file ../cross.txt --buildtype=release -Dwerror=false --prefix=$PREFIX --libdir=lib \
             --sysconfdir=$PREFIX/etc --datadir=$PREFIX/share --libexecdir=$PREFIX/libexec \
