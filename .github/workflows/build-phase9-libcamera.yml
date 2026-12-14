@@ -94,7 +94,10 @@ jobs:
           cd lcsrc
           git log --oneline -1
           for p in ../libcamera/patches/*.patch; do [ -f "$p" ] && { echo "apply $p"; git apply "$p"; }; done
-          meson setup build --cross-file ../cross.txt --buildtype=release --prefix=$PREFIX --libdir=lib \
+          # Bionic has no pthread_setaffinity_np: use the thread's tid
+          sed -i 's/pthread_setaffinity_np(thread_.native_handle(), /sched_setaffinity(pthread_gettid_np(thread_.native_handle()), /' src/libcamera/base/thread.cpp
+          git diff --stat
+          meson setup build --cross-file ../cross.txt --buildtype=release -Dwerror=false --prefix=$PREFIX --libdir=lib \
             --sysconfdir=$PREFIX/etc --datadir=$PREFIX/share --libexecdir=$PREFIX/libexec \
             -Dandroid=enabled -Dandroid_platform=generic \
             -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=disabled \
