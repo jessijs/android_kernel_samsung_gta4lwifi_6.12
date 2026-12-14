@@ -1,0 +1,45 @@
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index 4aeb254..a2b4023 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -79,11 +79,12 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		if (camera3Buffer->data[i] == -1 || camera3Buffer->data[i] == fd_)
+ 			continue;
+ 
+-		if (fd_ != -1) {
+-			error_ = -EINVAL;
+-			LOG(HAL, Error) << "Discontiguous planes are not supported";
+-			return;
+-		}
++		/*
++		 * gta4lwifi: minigbm handles carry one fd per plane (all for
++		 * the same buffer) and a metadata fd: use the first one.
++		 */
++		if (fd_ != -1)
++			break;
+ 
+ 		fd_ = camera3Buffer->data[i];
+ 	}
+@@ -122,6 +123,22 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 
+ 		offset += planeSize;
+ 	}
++
++	/*
++	 * gta4lwifi: minigbm (cros_gralloc_handle) stores the real plane
++	 * layout after the DRV_MAX_FDS (5) fds: strides, offsets and sizes
++	 * of up to 4 planes, then id, width and height.
++	 */
++	const int n = camera3Buffer->numFds + camera3Buffer->numInts;
++	const int *d = camera3Buffer->data;
++	if (n >= 20 && static_cast<unsigned int>(d[18]) == size.width &&
++	    static_cast<unsigned int>(d[19]) == size.height) {
++		for (unsigned int i = 0; i < numPlanes; ++i) {
++			planeInfo_[i].stride = d[5 + i];
++			planeInfo_[i].offset = d[9 + i];
++			planeInfo_[i].size = d[13 + i];
++		}
++	}
+ }
+ 
+ CameraBuffer::Private::~Private()

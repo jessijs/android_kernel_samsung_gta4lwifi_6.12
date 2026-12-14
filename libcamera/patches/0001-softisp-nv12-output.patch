@@ -1,5 +1,5 @@
 diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
-index 91867ba..0145aff 100644
+index 91867ba..1ed9855 100644
 --- a/src/libcamera/software_isp/debayer_cpu.cpp
 +++ b/src/libcamera/software_isp/debayer_cpu.cpp
 @@ -11,6 +11,10 @@
@@ -70,19 +70,37 @@ index 91867ba..0145aff 100644
  
  	{
  		MutexLocker locker(workPendingMutex_);
-@@ -1088,6 +1111,20 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+@@ -1088,6 +1111,38 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
  		});
  	}
  
 +#if HAVE_SOFTISP_NV12
 +	if (nv12Out_) {
 +		uint8_t *y = out.planes()[0].data();
++		unsigned int stride = nv12Stride_;
++		/*
++		 * Android gralloc buffers (minigbm msm) align the stride and the
++		 * scanlines: work the stride out of where the UV plane starts.
++		 */
++		if (output->planes().size() > 1) {
++			const unsigned int uvOff = output->planes()[1].offset -
++						   output->planes()[0].offset;
++			const unsigned int h = window_.height;
++			for (unsigned int align = 1; align <= 1024; align <<= 1) {
++				unsigned int s = (window_.width + align - 1) & ~(align - 1);
++				if (s && uvOff % s == 0 && uvOff / s >= h &&
++				    uvOff / s < h + 64) {
++					stride = s;
++					break;
++				}
++			}
++		}
 +		uint8_t *uv = out.planes().size() > 1
 +				      ? out.planes()[1].data()
-+				      : y + nv12Stride_ * window_.height;
++				      : y + stride * window_.height;
 +		/* libcamera XRGB8888 is B, G, R, X in memory: libyuv "ARGB" */
 +		libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
-+				   y, nv12Stride_, uv, nv12Stride_,
++				   y, stride, uv, stride,
 +				   window_.width, window_.height);
 +		for (unsigned int i = 0; i < out.planes().size(); i++)
 +			metadata.planes()[i].bytesused = out.planes()[i].size();
