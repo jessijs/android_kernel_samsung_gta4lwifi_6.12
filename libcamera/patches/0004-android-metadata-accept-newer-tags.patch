@@ -1,0 +1,18 @@
+diff --git a/src/android/metadata/camera_metadata.c b/src/android/metadata/camera_metadata.c
+index b86586a..13c8396 100644
+--- a/src/android/metadata/camera_metadata.c
++++ b/src/android/metadata/camera_metadata.c
+@@ -523,7 +523,12 @@ int validate_camera_metadata_structure(const camera_metadata_t *metadata,
+         //       case vendor-specific tags
+         uint32_t tag_section = entry.tag >> 16;
+         int tag_type = get_local_camera_metadata_tag_type(entry.tag, metadata);
+-        if (tag_type != (int)entry.type && tag_section < VENDOR_SECTION) {
++        /*
++         * gta4lwifi: Android 16 sends tags newer than this copy of the
++         * metadata tables (type -1 here): accept those as they come.
++         */
++        if (tag_type != (int)entry.type && tag_type != -1 &&
++            tag_section < VENDOR_SECTION) {
+             ALOGE("%s: Entry index %zu had tag type %d, but the type was %d",
+                   __FUNCTION__, i, tag_type, entry.type);
+             return CAMERA_METADATA_VALIDATION_ERROR;
