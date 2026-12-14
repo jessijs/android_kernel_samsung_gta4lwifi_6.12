@@ -5,8 +5,8 @@
 cameras:
   "/base/soc/cci@5c1b000/i2c-bus@0/camera@10":
     location: back
-    rotation: 270
+    rotation: 0
 
   "/base/soc/cci@5c1b000/i2c-bus@0/camera@28":
     location: front
-    rotation: 270
+    rotation: 0
