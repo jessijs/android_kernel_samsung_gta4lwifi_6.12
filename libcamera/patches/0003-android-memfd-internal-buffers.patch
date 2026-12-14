@@ -1,0 +1,180 @@
+diff --git a/src/android/mm/generic_frame_buffer_allocator.cpp b/src/android/mm/generic_frame_buffer_allocator.cpp
+index c23d24e..6b4eafe 100644
+--- a/src/android/mm/generic_frame_buffer_allocator.cpp
++++ b/src/android/mm/generic_frame_buffer_allocator.cpp
+@@ -6,11 +6,16 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <stdlib.h>
++#include <sys/mman.h>
++#include <unistd.h>
+ #include <memory>
+ #include <vector>
+ 
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/shared_fd.h>
++#include <libcamera/base/unique_fd.h>
++#include <libcamera/base/utils.h>
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/framebuffer.h"
+@@ -28,41 +33,31 @@ using namespace libcamera;
+ LOG_DECLARE_CATEGORY(HAL)
+ 
+ namespace {
++/*
++ * gta4lwifi: the vendor has no gralloc0 module the HAL could open (its
++ * allocator is the gralloc4 AIDL service), so internal buffers come from a
++ * memfd. They are only touched by the CPU (software ISP, JPEG encoder).
++ */
+ class GenericFrameBufferData : public FrameBuffer::Private
+ {
+ 	LIBCAMERA_DECLARE_PUBLIC(FrameBuffer)
+ 
+ public:
+-	GenericFrameBufferData(struct alloc_device_t *allocDevice,
+-			       buffer_handle_t handle,
++	GenericFrameBufferData(native_handle_t *handle,
+ 			       std::span<const FrameBuffer::Plane> planes)
+-		: FrameBuffer::Private(planes), allocDevice_(allocDevice),
+-		  handle_(handle)
++		: FrameBuffer::Private(planes), handle_(handle)
+ 	{
+-		ASSERT(allocDevice_);
+ 		ASSERT(handle_);
+ 	}
+ 
+ 	~GenericFrameBufferData() override
+ 	{
+-		/*
+-		 * allocDevice_ is used to destroy handle_. allocDevice_ is
+-		 * owned by PlatformFrameBufferAllocator::Private.
+-		 * GenericFrameBufferData must be destroyed before it is
+-		 * destroyed.
+-		 *
+-		 * \todo Consider managing alloc_device_t with std::shared_ptr
+-		 * if this is difficult to maintain.
+-		 *
+-		 * \todo Thread safety against alloc_device_t is not documented.
+-		 * Is it no problem to call alloc/free in parallel?
+-		 */
+-		allocDevice_->free(allocDevice_, handle_);
++		/* The memfd itself is owned by the planes' SharedFD. */
++		free(handle_);
+ 	}
+ 
+ private:
+-	struct alloc_device_t *allocDevice_;
+-	const buffer_handle_t handle_;
++	native_handle_t *handle_;
+ };
+ } /* namespace */
+ 
+@@ -72,65 +67,49 @@ class PlatformFrameBufferAllocator::Private : public Extensible::Private
+ 
+ public:
+ 	Private(CameraDevice *const cameraDevice)
+-		: cameraDevice_(cameraDevice),
+-		  hardwareModule_(nullptr),
+-		  allocDevice_(nullptr)
++		: cameraDevice_(cameraDevice)
+ 	{
+-		hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &hardwareModule_);
+-		ASSERT(hardwareModule_);
+ 	}
+ 
+-	~Private() override;
++	~Private() override = default;
+ 
+ 	std::unique_ptr<HALFrameBuffer>
+ 	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
+ 
+ private:
+ 	const CameraDevice *const cameraDevice_;
+-	const struct hw_module_t *hardwareModule_;
+-	struct alloc_device_t *allocDevice_;
+ };
+ 
+-PlatformFrameBufferAllocator::Private::~Private()
+-{
+-	if (allocDevice_)
+-		gralloc_close(allocDevice_);
+-	dlclose(hardwareModule_->dso);
+-}
+-
+ std::unique_ptr<HALFrameBuffer>
+ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 						const libcamera::Size &size,
+-						uint32_t usage)
++						[[maybe_unused]] uint32_t usage)
+ {
+-	if (!allocDevice_) {
+-		int ret = gralloc_open(hardwareModule_, &allocDevice_);
+-		if (ret) {
+-			LOG(HAL, Fatal) << "gralloc_open() failed: " << ret;
+-			return nullptr;
+-		}
+-	}
+-
+-	int stride = 0;
+-	buffer_handle_t handle = nullptr;
+-	int ret = allocDevice_->alloc(allocDevice_, size.width, size.height,
+-				      halPixelFormat, usage, &handle, &stride);
+-	if (ret) {
+-		LOG(HAL, Error) << "failed buffer allocation: " << ret;
+-		return nullptr;
+-	}
+-	if (!handle) {
+-		LOG(HAL, Fatal) << "invalid buffer_handle_t";
+-		return nullptr;
+-	}
+-
+-	/* This code assumes the planes are mapped consecutively. */
+ 	const libcamera::PixelFormat pixelFormat =
+ 		cameraDevice_->capabilities()->toPixelFormat(halPixelFormat);
+ 	const auto &info = PixelFormatInfo::info(pixelFormat);
++	if (!info.isValid()) {
++		LOG(HAL, Error) << "Cannot allocate format "
++				<< utils::hex(halPixelFormat);
++		return nullptr;
++	}
++
++	const unsigned int stride = info.stride(size.width, 0, 1);
+ 	std::vector<FrameBuffer::Plane> planes(info.numPlanes());
++	size_t total = 0;
++	for (unsigned int i = 0; i < planes.size(); i++)
++		total += info.planeSize(size.height, i, stride);
++
++	int memfd = memfd_create("libcamera-hal", MFD_CLOEXEC);
++	if (memfd < 0 || ftruncate(memfd, total) < 0) {
++		LOG(HAL, Error) << "memfd allocation of " << total
++				<< " bytes failed";
++		if (memfd >= 0)
++			close(memfd);
++		return nullptr;
++	}
+ 
+-	SharedFD fd{ handle->data[0] };
++	SharedFD fd{ UniqueFD(memfd) };
+ 	size_t offset = 0;
+ 	for (auto [i, plane] : utils::enumerate(planes)) {
+ 		const size_t planeSize = info.planeSize(size.height, i, stride);
+@@ -141,9 +120,15 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 		offset += planeSize;
+ 	}
+ 
++	native_handle_t *handle = static_cast<native_handle_t *>(
++		calloc(1, sizeof(native_handle_t) + sizeof(int)));
++	handle->version = sizeof(native_handle_t);
++	handle->numFds = 1;
++	handle->numInts = 0;
++	handle->data[0] = fd.get();
++
+ 	return std::make_unique<HALFrameBuffer>(
+-		std::make_unique<GenericFrameBufferData>(
+-			allocDevice_, handle, planes),
++		std::make_unique<GenericFrameBufferData>(handle, planes),
+ 		handle);
+ }
+ 
