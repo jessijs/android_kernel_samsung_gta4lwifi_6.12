@@ -50,7 +50,7 @@ jobs:
             -Dbpf=disabled -Dgconv=disabled -Djpeg=disabled -Dlibdvbv5=disabled \
             -Dqv4l2=disabled -Dqvidcap=disabled -Dudevdir=/tmp -Dsystemdsystemunitdir=/tmp \
             -Dv4l-plugins=false -Dv4l-wrappers=false -Ddoxygen-doc=disabled \
-            -Dv4l2-tracer=disabled -Dlibv4l1subdir=libv4l -Dlibv4lconvert-subdir=libv4l
+            -Dv4l2-tracer=disabled
           ninja -C build utils/media-ctl/media-ctl utils/v4l2-ctl/v4l2-ctl
           cp build/utils/media-ctl/media-ctl build/utils/v4l2-ctl/v4l2-ctl ../dist/
           aarch64-linux-gnu-strip ../dist/media-ctl ../dist/v4l2-ctl
