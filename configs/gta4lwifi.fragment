@@ -261,8 +261,6 @@ CONFIG_QCOM_FASTRPC=y
 # I2C controller; step 1 uses the CSI test pattern generator only
 CONFIG_VIDEO_QCOM_CAMSS=y
 CONFIG_I2C_QCOM_CCI=y
-# Phase 9.2: PM8008 camera PMIC (if the T500 has one) and /dev/i2c-* for
-# bus scans and sensor chip ID reads
-CONFIG_MFD_QCOM_PM8008=y
-CONFIG_REGULATOR_QCOM_PM8008=y
+# Phase 9.2: /dev/i2c-* for bus scans, and the S5K chip ID probe (patch 0014)
 CONFIG_I2C_CHARDEV=y
+CONFIG_VIDEO_S5K_IDENT=y

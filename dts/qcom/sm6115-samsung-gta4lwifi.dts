@@ -35,6 +35,39 @@
 #include "pmi632.dtsi"
 
 / {
+	/*
+	 * Phase 9: camera rails. The T500 has no PM8008 (nothing answers at
+	 * 0x08); the stock overlay also lists GPIO enables for slot 0:
+	 * vana gpio26, vio gpio83, vdig gpio93. Assumed to be load switches
+	 * or LDOs enabled by these pins.
+	 */
+	cam_vio: regulator-cam-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam_vana: regulator-cam-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vana";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam_vdig: regulator-cam-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vdig";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		gpio = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	model = "Samsung Galaxy Tab A7 10.4 Wi-Fi (SM-T500)";
 	compatible = "samsung,gta4lwifi", "qcom,sm6115";
 	chassis-type = "tablet";
@@ -274,6 +307,25 @@
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+			/*
+			 * Rear S5K4H7, slot 0 of the stock overlay: CCI master 0,
+			 * 7-bit address 0x10 (0x20 in CamX), MCLK0 19.2 MHz,
+			 * reset gpio18. Chip ID probe only for now.
+			 */
+			cam_rear: camera@10 {
+				compatible = "samsung,s5k4h7-ident";
+				reg = <0x10>;
+				clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+				assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+				assigned-clock-rates = <19200000>;
+				reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
+				pinctrl-0 = <&cam_mclk0_default>;
+				pinctrl-names = "default";
+				vio-supply = <&cam_vio>;
+				vana-supply = <&cam_vana>;
+				vdig-supply = <&cam_vdig>;
+			};
 		};
 
 		cci_i2c1: i2c-bus@1 {
@@ -497,21 +549,12 @@
 		};
 	};
 
-	/* Phase 9: PM8008 reset (gpio26) and interrupt (gpio25), stock pinctrl */
-	pm8008_default: pm8008-default-state {
-		reset-pins {
-			pins = "gpio26";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
-
-		irq-pins {
-			pins = "gpio25";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-disable;
-		};
+	/* Phase 9: rear camera MCLK0 (gpio20), as the 4.19 cam_sensor_mclk0 */
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio20";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	/* Phase 9: CCI pins, same as the 4.19 DT (gpio22/23, gpio29/30) */
@@ -1188,71 +1231,6 @@
 		#sound-dai-cells = <0>;
 	};
 
-	/*
-	 * Phase 9: PM8008 camera PMIC, as in the stock DT (same SE1 bus,
-	 * 0x08/0x09, reset on gpio26, interrupt on gpio25). Its LDOs feed
-	 * the camera sensors: l2 vdig rear, l4 vana rear, l7 vio.
-	 * Not sure yet that the T500 has one: probing it tells.
-	 */
-	pm8008: pmic@8 {
-		compatible = "qcom,pm8008";
-		reg = <0x8>;
-		interrupts-extended = <&tlmm 25 IRQ_TYPE_EDGE_RISING>;
-		reset-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
-		pinctrl-0 = <&pm8008_default>;
-		pinctrl-names = "default";
-
-		gpio-controller;
-		#gpio-cells = <2>;
-		gpio-ranges = <&pm8008 0 0 2>;
-		interrupt-controller;
-		#interrupt-cells = <2>;
-		#thermal-sensor-cells = <0>;
-
-		regulators {
-			pm8008_l1: ldo1 {
-				regulator-name = "pm8008_l1";
-				regulator-min-microvolt = <528000>;
-				regulator-max-microvolt = <1200000>;
-			};
-
-			pm8008_l2: ldo2 {
-				regulator-name = "pm8008_l2";
-				regulator-min-microvolt = <528000>;
-				regulator-max-microvolt = <1056000>;
-			};
-
-			pm8008_l3: ldo3 {
-				regulator-name = "pm8008_l3";
-				regulator-min-microvolt = <2800000>;
-				regulator-max-microvolt = <2800000>;
-			};
-
-			pm8008_l4: ldo4 {
-				regulator-name = "pm8008_l4";
-				regulator-min-microvolt = <2800000>;
-				regulator-max-microvolt = <2800000>;
-			};
-
-			pm8008_l5: ldo5 {
-				regulator-name = "pm8008_l5";
-				regulator-min-microvolt = <2800000>;
-				regulator-max-microvolt = <2800000>;
-			};
-
-			pm8008_l6: ldo6 {
-				regulator-name = "pm8008_l6";
-				regulator-min-microvolt = <2800000>;
-				regulator-max-microvolt = <2800000>;
-			};
-
-			pm8008_l7: ldo7 {
-				regulator-name = "pm8008_l7";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <1800000>;
-			};
-		};
-	};
 };
 
 &lpass_tlmm {

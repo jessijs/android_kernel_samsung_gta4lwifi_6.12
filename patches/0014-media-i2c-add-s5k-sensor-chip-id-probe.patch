@@ -1,0 +1,165 @@
+From: jessijs
+Subject: [PATCH] media: i2c: add an S5K sensor chip ID probe for gta4lwifi
+
+Bring-up aid for the Galaxy Tab A7 cameras (S5K4H7 rear, S5K5E9 front):
+power the sensor up, read the chip ID at 0x0000 over CCI and log it.
+
+---
+diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+--- a/drivers/media/i2c/Kconfig	2026-12-14 01:25:45.871967428 -0300
++++ b/drivers/media/i2c/Kconfig	2026-12-14 01:25:46.461661920 -0300
+@@ -679,6 +679,13 @@
+ 	  This is a V4L2 sensor driver for Samsung S5C73M3
+ 	  8 Mpixel camera.
+ 
++config VIDEO_S5K_IDENT
++	tristate "Samsung S5K sensor chip ID probe (gta4lwifi bring-up)"
++	depends on I2C && OF && COMMON_CLK
++	help
++	  Powers a Samsung S5K4H7 or S5K5E9 camera sensor up, reads its
++	  chip ID over I2C/CCI and logs it. Bring-up aid, not a V4L2 driver.
++
+ config VIDEO_S5K5BAF
+ 	tristate "Samsung S5K5BAF sensor support"
+ 	help
+diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+--- a/drivers/media/i2c/Makefile	2026-12-14 01:25:46.435969414 -0300
++++ b/drivers/media/i2c/Makefile	2026-12-14 01:25:46.461730420 -0300
+@@ -119,6 +119,7 @@
+ obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
+ obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
+ obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
++obj-$(CONFIG_VIDEO_S5K_IDENT) += s5k-ident.o
+ obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
+ obj-$(CONFIG_VIDEO_SAA6588) += saa6588.o
+ obj-$(CONFIG_VIDEO_SAA6752HS) += saa6752hs.o
+diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
+--- a/drivers/media/i2c/s5k-ident.c	1969-12-31 21:00:00.000000000 -0300
++++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 01:25:46.452285217 -0300
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung S5K camera sensor identification (gta4lwifi bring-up).
++ *
++ * Powers the sensor up (supplies, MCLK, reset), reads the 16-bit chip ID
++ * at register 0x0000 over CCI, logs it and powers the sensor down again.
++ * It is only a probe test before a real V4L2 sensor driver exists.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++static const char * const s5k_supply_names[] = { "vio", "vana", "vdig" };
++#define S5K_NUM_SUPPLIES ARRAY_SIZE(s5k_supply_names)
++
++struct s5k_ident {
++	struct clk *mclk;
++	struct gpio_desc *reset;
++	struct gpio_desc *standby;
++	struct regulator_bulk_data supplies[S5K_NUM_SUPPLIES];
++};
++
++static int s5k_read_id(struct i2c_client *client, u16 *id)
++{
++	u8 addr[2] = { 0x00, 0x00 };
++	u8 val[2];
++	struct i2c_msg msgs[2] = {
++		{ .addr = client->addr, .flags = 0, .len = 2, .buf = addr },
++		{ .addr = client->addr, .flags = I2C_M_RD, .len = 2, .buf = val },
++	};
++	int ret;
++
++	ret = i2c_transfer(client->adapter, msgs, 2);
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++	*id = (val[0] << 8) | val[1];
++	return 0;
++}
++
++static int s5k_ident_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	u32 expected = (uintptr_t)of_device_get_match_data(dev);
++	struct s5k_ident *s;
++	unsigned int i;
++	u16 id = 0;
++	int ret;
++
++	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return -ENOMEM;
++
++	for (i = 0; i < S5K_NUM_SUPPLIES; i++)
++		s->supplies[i].supply = s5k_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, S5K_NUM_SUPPLIES, s->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "supplies\n");
++
++	s->mclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(s->mclk))
++		return dev_err_probe(dev, PTR_ERR(s->mclk), "mclk\n");
++
++	s->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(s->reset))
++		return dev_err_probe(dev, PTR_ERR(s->reset), "reset gpio\n");
++	s->standby = devm_gpiod_get_optional(dev, "standby", GPIOD_OUT_LOW);
++	if (IS_ERR(s->standby))
++		return dev_err_probe(dev, PTR_ERR(s->standby), "standby gpio\n");
++
++	/* Power up as the CamX power sequence does: rails, MCLK, reset */
++	ret = regulator_bulk_enable(S5K_NUM_SUPPLIES, s->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "enable supplies\n");
++	usleep_range(1000, 2000);
++
++	ret = clk_prepare_enable(s->mclk);
++	if (ret) {
++		dev_err(dev, "enable mclk: %d\n", ret);
++		goto off_supplies;
++	}
++	usleep_range(1000, 2000);
++
++	gpiod_set_value_cansleep(s->reset, 0);
++	usleep_range(10000, 12000);
++
++	ret = s5k_read_id(client, &id);
++	if (ret)
++		dev_err(dev, "no answer at 0x%02x (mclk %lu Hz): %d\n",
++			client->addr, clk_get_rate(s->mclk), ret);
++	else
++		dev_info(dev, "chip ID 0x%04x at 0x%02x (expected 0x%04x): %s\n",
++			 id, client->addr, expected,
++			 id == expected ? "MATCH" : "different sensor");
++
++	gpiod_set_value_cansleep(s->reset, 1);
++	clk_disable_unprepare(s->mclk);
++off_supplies:
++	regulator_bulk_disable(S5K_NUM_SUPPLIES, s->supplies);
++
++	/* Stay bound so the result is easy to see in sysfs and dmesg */
++	return 0;
++}
++
++static const struct of_device_id s5k_ident_of_match[] = {
++	{ .compatible = "samsung,s5k4h7-ident", .data = (void *)0x487b },
++	{ .compatible = "samsung,s5k5e9-ident", .data = (void *)0x559b },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, s5k_ident_of_match);
++
++static struct i2c_driver s5k_ident_driver = {
++	.driver = {
++		.name = "s5k-ident",
++		.of_match_table = s5k_ident_of_match,
++	},
++	.probe = s5k_ident_probe,
++};
++module_i2c_driver(s5k_ident_driver);
++
++MODULE_DESCRIPTION("Samsung S5K sensor chip ID probe (gta4lwifi bring-up)");
++MODULE_LICENSE("GPL");
