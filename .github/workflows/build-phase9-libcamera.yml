@@ -129,6 +129,15 @@ jobs:
           ninja -C build
           DESTDIR=$PWD/../stage ninja -C build install >/dev/null
 
+      - name: gralloc shim (CrOS buffer info for Mesa, lets SurfaceFlinger import NV12)
+        run: |
+          H=lcsrc/include/android
+          mkdir -p stage$PREFIX/hw
+          $TC/bin/aarch64-linux-android${API}-clang -shared -fPIC -O2 -Wall \
+            -I$H/hardware/libhardware/include -I$H/system/core/include \
+            -o stage$PREFIX/hw/gralloc.cros_shim.so libcamera/gralloc_shim/gralloc_cros_shim.c
+          $TC/bin/llvm-readelf -s --dyn-syms stage$PREFIX/hw/gralloc.cros_shim.so | grep HMI
+
       - name: Package
         if: always()
         run: |
