@@ -346,8 +346,9 @@
 			#size-cells = <0>;
 
 			/*
-			 * Front S5K5E9 chip ID probe. Stock slot 2: MCLK1 gpio21
-			 * 24 MHz, reset gpio19, same rails, CCI master 0 at the rear
+			 * Front S5K5E9 chip ID probe. Stock slot 2: MCLK1 gpio21,
+			 * reset gpio19, PWDN gpio66, same rails; the CamX power
+			 * sequence runs MCLK at 19.2 MHz. CCI master 0 at the rear
 			 * sensor's address, so try this bus and then bus 0.
 			 */
 			cam_front: camera@10 {
@@ -355,8 +356,9 @@
 				reg = <0x10>;
 				clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
 				assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
-				assigned-clock-rates = <24000000>;
+				assigned-clock-rates = <19200000>;
 				reset-gpios = <&tlmm 19 GPIO_ACTIVE_LOW>;
+				standby-gpios = <&tlmm 66 GPIO_ACTIVE_HIGH>;
 				pinctrl-0 = <&cam_mclk1_default>;
 				pinctrl-names = "default";
 				vio-supply = <&cam_vio>;

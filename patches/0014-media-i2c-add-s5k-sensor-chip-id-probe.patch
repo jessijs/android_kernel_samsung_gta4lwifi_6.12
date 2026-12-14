@@ -6,8 +6,8 @@ s5k4h7 is a V4L2 sensor driver with the stock CamX tables (3264x2448\nRAW10, 4 l
 
 ---
 diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
---- a/drivers/media/i2c/Kconfig	2026-12-14 02:38:30.065653376 -0300
-+++ b/drivers/media/i2c/Kconfig	2026-12-14 02:38:30.698672249 -0300
+--- a/drivers/media/i2c/Kconfig	2026-12-14 03:04:47.801837900 -0300
++++ b/drivers/media/i2c/Kconfig	2026-12-14 03:04:48.592182500 -0300
 @@ -679,6 +679,23 @@
  	  This is a V4L2 sensor driver for Samsung S5C73M3
  	  8 Mpixel camera.
@@ -33,8 +33,8 @@ diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
  	tristate "Samsung S5K5BAF sensor support"
  	help
 diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
---- a/drivers/media/i2c/Makefile	2026-12-14 02:38:30.669653446 -0300
-+++ b/drivers/media/i2c/Makefile	2026-12-14 02:38:30.698740549 -0300
+--- a/drivers/media/i2c/Makefile	2026-12-14 03:04:48.561837900 -0300
++++ b/drivers/media/i2c/Makefile	2026-12-14 03:04:48.592249000 -0300
 @@ -119,6 +119,8 @@
  obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
  obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
@@ -46,8 +46,8 @@ diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
  obj-$(CONFIG_VIDEO_SAA6752HS) += saa6752hs.o
 diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 --- a/drivers/media/i2c/s5k-ident.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 02:38:30.685618948 -0300
-@@ -0,0 +1,160 @@
++++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 03:04:48.574658100 -0300
+@@ -0,0 +1,168 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Samsung S5K camera sensor identification (gta4lwifi bring-up).
@@ -173,6 +173,14 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +	usleep_range(10000, 12000);
 +
 +	ret = s5k_read_id(client, &id);
++	if (ret && s->standby) {
++		/* Polarity of the stock PWDN line is unknown: try the other level */
++		gpiod_set_value_cansleep(s->standby, 1);
++		usleep_range(10000, 12000);
++		dev_info(dev, "retry with standby gpio at the other level\n");
++		ret = s5k_read_id(client, &id);
++		gpiod_set_value_cansleep(s->standby, 0);
++	}
 +	if (ret)
 +		dev_err(dev, "no answer at 0x%02x (mclk %lu Hz): %d\n",
 +			client->addr, clk_get_rate(s->mclk), ret);
@@ -210,7 +218,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +MODULE_LICENSE("GPL");
 diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 --- a/drivers/media/i2c/s5k4h7.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 02:38:30.688880448 -0300
++++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 03:04:48.580571400 -0300
 @@ -0,0 +1,619 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
@@ -656,7 +664,7 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	s->exposure = v4l2_ctrl_new_std(h, &s5k4h7_ctrl_ops, V4L2_CID_EXPOSURE,
 +					S5K4H7_EXPOSURE_MIN,
 +					mode->vts_def - S5K4H7_EXPOSURE_MARGIN,
-+					1, 0x0d6c);
++					1, mode->vts_def - S5K4H7_EXPOSURE_MARGIN);
 +
 +	v4l2_ctrl_new_std(h, &s5k4h7_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 +			  S5K4H7_AGAIN_MIN, S5K4H7_AGAIN_MAX, 1,
