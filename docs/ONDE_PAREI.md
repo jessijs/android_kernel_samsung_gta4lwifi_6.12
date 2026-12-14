@@ -69,7 +69,7 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 
 - 🟩 9.1: driver CAMSS do Linux 6.18 compila no 6.12 e sobe no tablet (boot `p9a_v1`).
 - 🟩 9.2: T500 não tem PM8008; câmera traseira S5K4H7 responde no CCI 0 com o ID `0x487B` (boot `p9c_v1`, energia pelos GPIO 26/83/93).
-- 🟨 9.3: driver V4L2 do S5K4H7 com as tabelas de registros da vendor, captura RAW.
-- ⬜ 9.4: câmera frontal S5K5E9 (no overlay stock ela usa o CSIPHY 2, que o QCM2290 não tem).
+- 🟩 9.3: driver V4L2 do S5K4H7 manda 3264x2448 RAW10 a 30 fps; barras de teste e foto real capturadas (boot `p9f_v1`, patch `0015` no clock da câmera).
+- 🟨 9.4: câmera frontal S5K5E9 (ainda não responde no I2C; no overlay stock ela usa o CSIPHY 2, que o QCM2290 não tem).
 - ⬜ 9.5: libcamera no Android (app de câmera).
 - Pendências para a Fase 10: USB solta quando o tablet dorme com cabo; "Carregando" com corrente negativa na porta do PC; som de carregamento picotado no primeiro som depois de acordar.
