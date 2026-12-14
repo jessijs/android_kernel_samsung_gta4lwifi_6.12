@@ -1,0 +1,42 @@
+From: jessijs
+Subject: [PATCH] usb: dwc3: qcom: restore UTMI PIPE clock and VBUS override on resume
+
+gta4lwifi (SM6115) has no USB3 PHY (qcom,select-utmi-as-pipe-clk) and no
+VBUS extcon (role switch only). Both QSCRATCH settings are written only at
+probe and are lost when the USB GDSC collapses in system suspend: after the
+first suspend the endpoint commands time out ("failed to enable ep0out") and,
+once that is fixed, the gadget stays "not attached" (DSTS link Disconnected,
+no D+ pull-up) until reboot. Write both again in dwc3_qcom_resume().
+
+---
+--- a/drivers/usb/dwc3/dwc3-qcom.c	2026-12-13 16:30:48.474473519 -0300
++++ b/drivers/usb/dwc3/dwc3-qcom.c	2026-12-13 16:30:48.486140537 -0300
+@@ -459,6 +459,8 @@
+ 	return 0;
+ }
+ 
++static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
++
+ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
+ {
+ 	int ret;
+@@ -479,6 +481,19 @@
+ 		}
+ 	}
+ 
++	/*
++	 * QSCRATCH is reset when the USB GDSC collapses in system suspend, but
++	 * the UTMI-as-PIPE clock selection and the device-mode VBUS override
++	 * are only written at probe. Without the first every endpoint command
++	 * times out after resume ("failed to enable ep0out"); without the
++	 * second the controller sees no VBUS and the gadget stays
++	 * "not attached". Write both again.
++	 */
++	if (device_property_read_bool(qcom->dev, "qcom,select-utmi-as-pipe-clk"))
++		dwc3_qcom_select_utmi_clk(qcom);
++	if (qcom->mode != USB_DR_MODE_HOST && !qcom->edev)
++		dwc3_qcom_vbus_override_enable(qcom, true);
++
+ 	ret = dwc3_qcom_interconnect_enable(qcom);
+ 	if (ret)
+ 		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);

@@ -1,0 +1,71 @@
+name: Build Phase 8 sensor tools (static hexagonrpcd)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase8-tools.yml" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install ARM64 cross-compiler + meson
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu linux-libc-dev-arm64-cross meson ninja-build git >/dev/null
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Build static hexagonrpcd
+        run: |
+          git clone --depth 1 https://github.com/linux-msm/hexagonrpc.git
+          cd hexagonrpc
+          git log --oneline -1
+          # one self-contained binary for Android: link the helper library statically
+          # (library() honours default_library=static and still accepts soversion)
+          sed -i 's/shared_library(/library(/' libhexagonrpc/meson.build
+          # Android has no downstream socinfo sysfs (hw_platform, platform_subtype...):
+          # read soc0 from a directory we fill in /data/vendor instead
+          grep -rl '/sys/devices/soc0' hexagonrpcd | xargs -r sed -i 's|/sys/devices/soc0|/data/vendor/hexagonrpc_612/soc0|g'
+          grep -rn 'hexagonrpc_612/soc0' hexagonrpcd | head
+          # the sensorspd makes a call on handle 0xffffffff; upstream drops the whole
+          # listener (exit 0) on any unsupported call. Answer the DSP with the error
+          # and keep serving instead
+          python3 - <<'PYEOF'
+          import re
+          p = 'hexagonrpcd/listener.c'
+          s = open(p).read()
+          s, n1 = re.subn(r'iobuf_free\(n_outbufs, returned\);',
+                          'iobuf_free(n_outbufs, returned); returned = NULL;', s)
+          s, n2 = re.subn(r'(decoded, &returned\);\s*)if \(ret\)\s*break;',
+                          r'\1if (ret) { if (decoded != NULL) iobuf_free(REMOTE_SCALARS_INBUFS(sc), decoded); decoded = NULL; returned = NULL; n_outbufs = 0; sc = REMOTE_SCALARS_MAKE(0, 0, 0); ret = 0; continue; }', s)
+          assert n1 == 1 and n2 == 1, (n1, n2)
+          open(p, 'w').write(s)
+          PYEOF
+          grep -n -A3 'decoded, &returned);' hexagonrpcd/listener.c
+          printf '%s\n' \
+            "[binaries]" \
+            "c = 'aarch64-linux-gnu-gcc'" \
+            "ar = 'aarch64-linux-gnu-ar'" \
+            "strip = 'aarch64-linux-gnu-strip'" \
+            "[built-in options]" \
+            "c_link_args = ['-static']" \
+            "[host_machine]" \
+            "system = 'linux'" \
+            "cpu_family = 'aarch64'" \
+            "cpu = 'cortex-a53'" \
+            "endian = 'little'" > cross.txt
+          meson setup build --cross-file cross.txt -Dhexagonrpcd_verbose=true --buildtype=release -Ddefault_library=static
+          ninja -C build
+          mkdir -p ../dist
+          cp build/hexagonrpcd/hexagonrpcd ../dist/
+          aarch64-linux-gnu-strip ../dist/hexagonrpcd
+          cd ..
+          file dist/*
+          sha256sum dist/*
+
+      - name: Upload tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase8-tools
+          path: dist/*

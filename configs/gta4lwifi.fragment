@@ -251,3 +251,8 @@ CONFIG_SND_SOC_LPASS_RX_MACRO=y
 CONFIG_SND_SOC_LPASS_TX_MACRO=y
 CONFIG_SND_SOC_LPASS_VA_MACRO=y
 CONFIG_SND_SOC_WCD937X_SDW=y
+
+# Phase 8A: sensors. The SSC sensors live on the ADSP (sensorspd), which is
+# started over FastRPC (fastrpc node already in sm6115.dtsi). Upstream driver
+# gives /dev/fastrpc-adsp; userspace is hexagonrpcd -s instead of sscrpcd
+CONFIG_QCOM_FASTRPC=y
