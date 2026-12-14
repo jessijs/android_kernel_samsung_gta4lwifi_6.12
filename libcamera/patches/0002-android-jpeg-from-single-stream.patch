@@ -1,5 +1,5 @@
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index 74981af..a96bf3c 100644
+index 74981af..17e0b7e 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
 @@ -674,6 +674,28 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
@@ -31,6 +31,42 @@ index 74981af..a96bf3c 100644
  		/*
  		 * Without a compatible match for JPEG encoding we must
  		 * introduce a new stream to satisfy the request requirements.
+@@ -728,16 +750,32 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		}
+ 	}
+ 
++	std::vector<std::pair<PixelFormat, Size>> requested;
++	for (const StreamConfiguration &cfg : *config)
++		requested.emplace_back(cfg.pixelFormat, cfg.size);
++
+ 	switch (config->validate()) {
+ 	case CameraConfiguration::Valid:
+ 		break;
+-	case CameraConfiguration::Adjusted:
++	case CameraConfiguration::Adjusted: {
+ 		LOG(HAL, Info) << "Camera configuration adjusted";
+ 
+-		for (const StreamConfiguration &cfg : *config)
++		/*
++		 * Only fail when the format or size changed: an adjusted
++		 * colour space (Unset -> sYCC from the software ISP) is fine.
++		 */
++		bool changed = false;
++		for (const auto &[i, cfg] : utils::enumerate(*config)) {
+ 			LOG(HAL, Info) << " - " << cfg.toString();
++			if (cfg.pixelFormat != requested[i].first ||
++			    cfg.size != requested[i].second)
++				changed = true;
++		}
+ 
+-		return -EINVAL;
++		if (changed)
++			return -EINVAL;
++		break;
++	}
+ 	case CameraConfiguration::Invalid:
+ 		LOG(HAL, Info) << "Camera configuration invalid";
+ 		return -EINVAL;
 diff --git a/src/android/jpeg/post_processor_jpeg.cpp b/src/android/jpeg/post_processor_jpeg.cpp
 index 222fcdb..5ef6627 100644
 --- a/src/android/jpeg/post_processor_jpeg.cpp
