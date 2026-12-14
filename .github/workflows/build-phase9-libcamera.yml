@@ -1,0 +1,121 @@
+name: Build Phase 9 libcamera (Android HAL, simple pipeline + soft ISP)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase9-libcamera.yml", "libcamera/**" ]
+
+env:
+  NDK_VER: r27c
+  API: 30
+  # everything lives under /data/vendor/libcamera on the tablet (no new files in /vendor)
+  PREFIX: /data/vendor/libcamera
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build cmake pkg-config python3-jinja2 python3-ply python3-yaml autoconf automake libtool gettext autopoint >/dev/null
+          meson --version
+
+      - name: Android NDK
+        run: |
+          curl -sfL -o ndk.zip https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip
+          unzip -q ndk.zip
+          echo "NDK=$PWD/android-ndk-${NDK_VER}" >> $GITHUB_ENV
+          echo "DEPS=$PWD/deps" >> $GITHUB_ENV
+
+      - name: Cross files
+        run: |
+          TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+          echo "TC=$TC" >> $GITHUB_ENV
+          cat > cross.txt <<EOF
+          [binaries]
+          c = '$TC/bin/aarch64-linux-android${API}-clang'
+          cpp = '$TC/bin/aarch64-linux-android${API}-clang++'
+          ar = '$TC/bin/llvm-ar'
+          strip = '$TC/bin/llvm-strip'
+          pkg-config = 'pkg-config'
+          [properties]
+          pkg_config_libdir = '$PWD/deps/lib/pkgconfig'
+          [built-in options]
+          c_args = ['-I$PWD/deps/include']
+          cpp_args = ['-I$PWD/deps/include']
+          c_link_args = ['-L$PWD/deps/lib', '-Wl,-rpath,${PREFIX}/lib']
+          cpp_link_args = ['-L$PWD/deps/lib', '-Wl,-rpath,${PREFIX}/lib']
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'cortex-a53'
+          endian = 'little'
+          EOF
+          sed -i 's/^          //' cross.txt
+          cat cross.txt
+
+      - name: libjpeg-turbo (static)
+        run: |
+          git clone -q --depth 1 -b 3.0.4 https://github.com/libjpeg-turbo/libjpeg-turbo.git
+          cmake -S libjpeg-turbo -B jt -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API -DCMAKE_INSTALL_PREFIX=$DEPS \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
+          ninja -C jt install >/dev/null
+          ls $DEPS/lib $DEPS/lib/pkgconfig
+
+      - name: libexif (static)
+        run: |
+          git clone -q --depth 1 -b libexif-0_6_24-release https://github.com/libexif/libexif.git
+          cd libexif
+          autoreconf -fi >/dev/null 2>&1
+          CC=$TC/bin/aarch64-linux-android${API}-clang AR=$TC/bin/llvm-ar RANLIB=$TC/bin/llvm-ranlib CFLAGS="-fPIC -O2" \
+            ./configure --host=aarch64-linux-android --prefix=$DEPS --disable-shared --enable-static --disable-nls --disable-docs >/dev/null
+          make -j$(nproc) >/dev/null && make install >/dev/null
+          ls $DEPS/lib/pkgconfig
+
+      - name: libevent (static, for the cam tool)
+        run: |
+          git clone -q --depth 1 -b release-2.1.12-stable https://github.com/libevent/libevent.git
+          cmake -S libevent -B le -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API -DCMAKE_INSTALL_PREFIX=$DEPS \
+            -DEVENT__LIBRARY_TYPE=STATIC -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_MBEDTLS=ON \
+            -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON \
+            -DEVENT__DISABLE_REGRESS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
+          ninja -C le install >/dev/null
+          ls $DEPS/lib/pkgconfig
+
+      - name: libcamera
+        run: |
+          git clone -q https://git.libcamera.org/libcamera/libcamera.git lcsrc
+          cd lcsrc
+          git log --oneline -1
+          for p in ../libcamera/patches/*.patch; do [ -f "$p" ] && { echo "apply $p"; git apply "$p"; }; done
+          meson setup build --cross-file ../cross.txt --buildtype=release --prefix=$PREFIX --libdir=lib \
+            --sysconfdir=$PREFIX/etc --datadir=$PREFIX/share --libexecdir=$PREFIX/libexec \
+            -Dandroid=enabled -Dandroid_platform=generic \
+            -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=disabled \
+            -Dcam=enabled -Dcam-output-kms=disabled -Dcam-output-sdl3=disabled -Dcam-jpeg=disabled \
+            -Dqcam=disabled -Dlc-compliance=disabled -Dgstreamer=disabled -Dpycamera=disabled \
+            -Ddocumentation=disabled -Dtracing=disabled -Dudev=disabled -Dv4l2=false -Dtest=false
+          ninja -C build
+          DESTDIR=$PWD/../stage ninja -C build install >/dev/null
+
+      - name: Package
+        if: always()
+        run: |
+          mkdir -p dist
+          cp $TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so stage$PREFIX/lib/ 2>/dev/null || true
+          find stage -type f | sort | head -100
+          tar -C stage -czf dist/libcamera-android.tar.gz . 2>/dev/null || true
+          find stage -name '*.so*' -type f -exec $TC/bin/llvm-readelf -d {} \; 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' | sort | uniq -c | head -40
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase9-libcamera
+          path: dist/*
