@@ -9,8 +9,11 @@ on:
 env:
   NDK_VER: r27c
   API: 30
-  # everything lives under /data/vendor/libcamera on the tablet (no new files in /vendor)
-  PREFIX: /data/vendor/libcamera
+  # Files live in /data/vendor/libcamera on the tablet (no new files in /vendor);
+  # init bind-mounts that folder over /vendor/lib64/camera (the unused CamX
+  # modules) so the vendor linker namespace may load it, and libcamera-hal.so
+  # over /vendor/lib64/hw/camera.qcom.so for the camera provider.
+  PREFIX: /vendor/lib64/camera
 
 jobs:
   build:
