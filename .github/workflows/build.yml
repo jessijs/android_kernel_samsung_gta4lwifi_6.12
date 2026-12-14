@@ -102,7 +102,7 @@ jobs:
         run: |
           cd ack
           ccache -z
-          make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb 2>&1 | tee ../build.log | grep -E "error|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
+          make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb 2>&1 | tee ../build.log | grep -E "error|Error|ERROR|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
           test -f out/arch/arm64/boot/Image.gz
           ccache -s
 
