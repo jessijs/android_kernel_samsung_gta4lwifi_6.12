@@ -80,13 +80,12 @@ jobs:
       - name: libevent (static, for the cam tool)
         run: |
           git clone -q --depth 1 -b release-2.1.12-stable https://github.com/libevent/libevent.git
-          cmake -S libevent -B le -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API -DCMAKE_INSTALL_PREFIX=$DEPS \
-            -DEVENT__LIBRARY_TYPE=STATIC -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_MBEDTLS=ON \
-            -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__DISABLE_BENCHMARK=ON \
-            -DEVENT__DISABLE_REGRESS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DCMAKE_THREAD_LIBS_INIT= -DCMAKE_HAVE_THREADS_LIBRARY=1 -DCMAKE_USE_PTHREADS_INIT=1 -DThreads_FOUND=TRUE >/dev/null
-          ninja -C le install >/dev/null
+          cd libevent
+          ./autogen.sh >/dev/null 2>&1
+          CC=$TC/bin/aarch64-linux-android${API}-clang AR=$TC/bin/llvm-ar RANLIB=$TC/bin/llvm-ranlib CFLAGS="-fPIC -O2" \
+            ./configure --host=aarch64-linux-android --prefix=$DEPS --disable-shared --enable-static \
+            --disable-openssl --disable-samples --disable-libevent-regress --disable-debug-mode >/dev/null
+          make -j$(nproc) >/dev/null && make install >/dev/null
           ls $DEPS/lib/pkgconfig
 
       - name: libcamera
