@@ -6,8 +6,8 @@ s5k4h7 is a V4L2 sensor driver with the stock CamX tables (3264x2448\nRAW10, 4 l
 
 ---
 diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
---- a/drivers/media/i2c/Kconfig	2026-12-14 03:04:47.801837900 -0300
-+++ b/drivers/media/i2c/Kconfig	2026-12-14 03:04:48.592182500 -0300
+--- a/drivers/media/i2c/Kconfig	2026-12-14 11:05:05.862845533 -0300
++++ b/drivers/media/i2c/Kconfig	2026-12-14 11:05:06.483863588 -0300
 @@ -679,6 +679,23 @@
  	  This is a V4L2 sensor driver for Samsung S5C73M3
  	  8 Mpixel camera.
@@ -33,8 +33,8 @@ diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
  	tristate "Samsung S5K5BAF sensor support"
  	help
 diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
---- a/drivers/media/i2c/Makefile	2026-12-14 03:04:48.561837900 -0300
-+++ b/drivers/media/i2c/Makefile	2026-12-14 03:04:48.592249000 -0300
+--- a/drivers/media/i2c/Makefile	2026-12-14 11:05:06.450845490 -0300
++++ b/drivers/media/i2c/Makefile	2026-12-14 11:05:06.483960988 -0300
 @@ -119,6 +119,8 @@
  obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
  obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
@@ -46,8 +46,8 @@ diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
  obj-$(CONFIG_VIDEO_SAA6752HS) += saa6752hs.o
 diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 --- a/drivers/media/i2c/s5k-ident.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 03:04:48.574658100 -0300
-@@ -0,0 +1,168 @@
++++ b/drivers/media/i2c/s5k-ident.c	2026-12-14 11:05:06.462845490 -0300
+@@ -0,0 +1,202 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Samsung S5K camera sensor identification (gta4lwifi bring-up).
@@ -126,12 +126,45 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +	return ret;
 +}
 +
++/* Log every 7-bit address that answers a 16-bit-address read on each CCI bus */
++static void s5k_scan_adapter(struct device *dev, struct i2c_adapter *adap, int lvl)
++{
++	char found[200] = "";
++	int len = 0;
++	u16 a, v;
++
++	for (a = 0x08; a < 0x78; a++)
++		if (!s5k_read_id_on(adap, a, &v))
++			len += scnprintf(found + len, sizeof(found) - len,
++					 " 0x%02x=%04x", a, v);
++	dev_info(dev, "pwdn %d: scan %s:%s\n", lvl, dev_name(&adap->dev),
++		 len ? found : " nothing");
++}
++
++static void s5k_scan(struct i2c_client *client, int lvl)
++{
++	struct device_node *np;
++	struct i2c_adapter *alt;
++
++	s5k_scan_adapter(&client->dev, client->adapter, lvl);
++	np = of_parse_phandle(client->dev.of_node, "samsung,alt-i2c-bus", 0);
++	if (!np)
++		return;
++	alt = of_find_i2c_adapter_by_node(np);
++	of_node_put(np);
++	if (!alt)
++		return;
++	s5k_scan_adapter(&client->dev, alt, lvl);
++	i2c_put_adapter(alt);
++}
++
 +static int s5k_ident_probe(struct i2c_client *client)
 +{
 +	struct device *dev = &client->dev;
 +	u32 expected = (uintptr_t)of_device_get_match_data(dev);
 +	struct s5k_ident *s;
 +	unsigned int i;
++	int lvl;
 +	u16 id = 0;
 +	int ret;
 +
@@ -156,43 +189,44 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +	if (IS_ERR(s->standby))
 +		return dev_err_probe(dev, PTR_ERR(s->standby), "standby gpio\n");
 +
-+	/* Power up as the CamX power sequence does: rails, MCLK, reset */
-+	ret = regulator_bulk_enable(S5K_NUM_SUPPLIES, s->supplies);
-+	if (ret)
-+		return dev_err_probe(dev, ret, "enable supplies\n");
-+	usleep_range(1000, 2000);
++	/*
++	 * Power up as the CamX power sequence does (reset low, rails, MCLK,
++	 * reset high after 18 ms), once per PWDN level when there is a PWDN
++	 * line, and scan both CCI buses while the sensor is up.
++	 */
++	for (lvl = 0; lvl < (s->standby ? 2 : 1); lvl++) {
++		gpiod_set_value_cansleep(s->standby, lvl);
++		ret = regulator_bulk_enable(S5K_NUM_SUPPLIES, s->supplies);
++		if (ret)
++			return dev_err_probe(dev, ret, "enable supplies\n");
++		usleep_range(1000, 2000);
 +
-+	ret = clk_prepare_enable(s->mclk);
-+	if (ret) {
-+		dev_err(dev, "enable mclk: %d\n", ret);
-+		goto off_supplies;
-+	}
-+	usleep_range(1000, 2000);
-+
-+	gpiod_set_value_cansleep(s->reset, 0);
-+	usleep_range(10000, 12000);
-+
-+	ret = s5k_read_id(client, &id);
-+	if (ret && s->standby) {
-+		/* Polarity of the stock PWDN line is unknown: try the other level */
-+		gpiod_set_value_cansleep(s->standby, 1);
++		ret = clk_prepare_enable(s->mclk);
++		if (ret) {
++			dev_err(dev, "enable mclk: %d\n", ret);
++			regulator_bulk_disable(S5K_NUM_SUPPLIES, s->supplies);
++			return 0;
++		}
 +		usleep_range(10000, 12000);
-+		dev_info(dev, "retry with standby gpio at the other level\n");
-+		ret = s5k_read_id(client, &id);
-+		gpiod_set_value_cansleep(s->standby, 0);
-+	}
-+	if (ret)
-+		dev_err(dev, "no answer at 0x%02x (mclk %lu Hz): %d\n",
-+			client->addr, clk_get_rate(s->mclk), ret);
-+	else
-+		dev_info(dev, "chip ID 0x%04x at 0x%02x (expected 0x%04x): %s\n",
-+			 id, client->addr, expected,
-+			 id == expected ? "MATCH" : "different sensor");
++		gpiod_set_value_cansleep(s->reset, 0);
++		usleep_range(20000, 22000);
 +
-+	gpiod_set_value_cansleep(s->reset, 1);
-+	clk_disable_unprepare(s->mclk);
-+off_supplies:
-+	regulator_bulk_disable(S5K_NUM_SUPPLIES, s->supplies);
++		ret = s5k_read_id(client, &id);
++		if (ret)
++			dev_err(dev, "pwdn %d: no answer at 0x%02x (mclk %lu Hz): %d\n",
++				lvl, client->addr, clk_get_rate(s->mclk), ret);
++		else
++			dev_info(dev, "pwdn %d: chip ID 0x%04x at 0x%02x (expected 0x%04x): %s\n",
++				 lvl, id, client->addr, expected,
++				 id == expected ? "MATCH" : "different sensor");
++		s5k_scan(client, lvl);
++
++		gpiod_set_value_cansleep(s->reset, 1);
++		clk_disable_unprepare(s->mclk);
++		regulator_bulk_disable(S5K_NUM_SUPPLIES, s->supplies);
++		msleep(20);
++	}
++	gpiod_set_value_cansleep(s->standby, 0);
 +
 +	/* Stay bound so the result is easy to see in sysfs and dmesg */
 +	return 0;
@@ -218,7 +252,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 +MODULE_LICENSE("GPL");
 diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 --- a/drivers/media/i2c/s5k4h7.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 03:04:48.580571400 -0300
++++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 11:05:06.474554489 -0300
 @@ -0,0 +1,619 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
