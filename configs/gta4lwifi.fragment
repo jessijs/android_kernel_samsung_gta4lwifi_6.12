@@ -256,3 +256,15 @@ CONFIG_SND_SOC_WCD937X_SDW=y
 # started over FastRPC (fastrpc node already in sm6115.dtsi). Upstream driver
 # gives /dev/fastrpc-adsp; userspace is hexagonrpcd -s instead of sscrpcd
 CONFIG_QCOM_FASTRPC=y
+
+# Phase 9: cameras. Mainline CAMSS (patch 0012, QCM2290/SM6115) and the CCI
+# I2C controller; step 1 uses the CSI test pattern generator only
+CONFIG_VIDEO_QCOM_CAMSS=y
+CONFIG_I2C_QCOM_CCI=y
+# Phase 9.2: /dev/i2c-* for bus scans, and the S5K chip ID probe (patch 0014)
+CONFIG_I2C_CHARDEV=y
+CONFIG_VIDEO_S5K_IDENT=y
+# Phase 9.3: rear camera sensor driver (patch 0014)
+CONFIG_VIDEO_S5K4H7=y
+# Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
+CONFIG_VIDEO_HI556=y

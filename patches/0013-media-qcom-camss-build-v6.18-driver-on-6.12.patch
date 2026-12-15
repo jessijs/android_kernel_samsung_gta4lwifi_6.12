@@ -1,0 +1,20 @@
+From: jessijs
+Subject: [PATCH] media: qcom: camss: build the v6.18 driver on 6.12
+
+v4l2_get_link_freq() takes a media_pad only since v6.13; on 6.12 it still
+takes the sensor's control handler.
+
+---
+--- a/drivers/media/platform/qcom/camss/camss.c	2026-12-13 21:06:02.476358356 -0300
++++ b/drivers/media/platform/qcom/camss/camss.c	2026-12-13 21:06:02.516897456 -0300
+@@ -3471,7 +3471,9 @@
+ 	if (!sensor_pad)
+ 		return -ENODEV;
+ 
+-	return v4l2_get_link_freq(sensor_pad, bpp, 2 * lanes);
++	/* 6.12: v4l2_get_link_freq() still takes the control handler */
++	return v4l2_get_link_freq(media_entity_to_v4l2_subdev(sensor_pad->entity)->ctrl_handler,
++				  bpp, 2 * lanes);
+ }
+ 
+ /*

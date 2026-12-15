@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: CC0-1.0
+# Galaxy Tab A7 10.4 Wi-Fi (SM-T500): libcamera Android HAL camera list.
+# Ids are the sensors' DT paths (both sit on CCI master 0).
+
+cameras:
+  "/base/soc/cci@5c1b000/i2c-bus@0/camera@10":
+    location: back
+    rotation: 0
+
+  "/base/soc/cci@5c1b000/i2c-bus@0/camera@28":
+    location: front
+    rotation: 0

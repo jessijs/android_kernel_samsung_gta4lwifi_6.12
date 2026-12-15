@@ -1,0 +1,76 @@
+From: jessijs <jessijs@users.noreply.github.com>
+Subject: [PATCH] clk: qcom: gcc-sm6115: do not let camss RCGs change their PLL rate
+
+Starting a CSID stream set gcc_camss_tfe_0_csid_clk_src, which carries
+CLK_SET_RATE_PARENT, and the core reprogrammed a running alpha PLL: the
+streamon ioctl then spun forever in __clk_alpha_pll_set_rate() with the
+clk prepare lock held. QCM2290, the same SoC family, keeps the camss RCGs
+on fixed PLL rates; do the same here (OPE keeps the flag, as on QCM2290).
+
+---
+--- a/drivers/clk/qcom/gcc-sm6115.c	2026-12-14 03:30:39.076996100 -0300
++++ b/drivers/clk/qcom/gcc-sm6115.c	2026-12-14 03:30:39.172878100 -0300
+@@ -702,7 +702,6 @@
+ 		.name = "gcc_camss_axi_clk_src",
+ 		.parent_data = gcc_parents_7,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_7),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -865,7 +864,6 @@
+ 		.name = "gcc_camss_ope_ahb_clk_src",
+ 		.parent_data = gcc_parents_8,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_8),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -924,7 +922,6 @@
+ 		.name = "gcc_camss_tfe_0_clk_src",
+ 		.parent_data = gcc_parents_5,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_5),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -949,7 +946,6 @@
+ 		.name = "gcc_camss_tfe_0_csid_clk_src",
+ 		.parent_data = gcc_parents_6,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_6),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -964,7 +960,6 @@
+ 		.name = "gcc_camss_tfe_1_clk_src",
+ 		.parent_data = gcc_parents_5,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_5),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -979,7 +974,6 @@
+ 		.name = "gcc_camss_tfe_1_csid_clk_src",
+ 		.parent_data = gcc_parents_6,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_6),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -994,7 +988,6 @@
+ 		.name = "gcc_camss_tfe_2_clk_src",
+ 		.parent_data = gcc_parents_5,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_5),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };
+@@ -1009,7 +1002,6 @@
+ 		.name = "gcc_camss_tfe_2_csid_clk_src",
+ 		.parent_data = gcc_parents_6,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_6),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };

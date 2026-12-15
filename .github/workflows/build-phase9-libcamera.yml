@@ -1,0 +1,156 @@
+name: Build Phase 9 libcamera (Android HAL, simple pipeline + soft ISP)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase9-libcamera.yml", "libcamera/**" ]
+
+env:
+  NDK_VER: r27c
+  API: 30
+  # Files live in /data/vendor/libcamera on the tablet (no new files in /vendor);
+  # init bind-mounts that folder over /vendor/lib64/camera (the unused CamX
+  # modules) so the vendor linker namespace may load it, and libcamera-hal.so
+  # over /vendor/lib64/hw/camera.qcom.so for the camera provider.
+  PREFIX: /vendor/lib64/camera
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build cmake pkg-config python3-jinja2 python3-ply python3-yaml autoconf automake libtool gettext autopoint >/dev/null
+          meson --version
+
+      - name: Android NDK
+        run: |
+          curl -sfL -o ndk.zip https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip
+          unzip -q ndk.zip
+          echo "NDK=$PWD/android-ndk-${NDK_VER}" >> $GITHUB_ENV
+          echo "DEPS=$PWD/deps" >> $GITHUB_ENV
+
+      - name: Cross files
+        run: |
+          TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+          echo "TC=$TC" >> $GITHUB_ENV
+          cat > cross.txt <<EOF
+          [binaries]
+          c = '$TC/bin/aarch64-linux-android${API}-clang'
+          cpp = '$TC/bin/aarch64-linux-android${API}-clang++'
+          ar = '$TC/bin/llvm-ar'
+          strip = '$TC/bin/llvm-strip'
+          pkg-config = 'pkg-config'
+          [properties]
+          pkg_config_libdir = '$PWD/deps/lib/pkgconfig'
+          [built-in options]
+          c_args = ['-I$PWD/deps/include']
+          cpp_args = ['-I$PWD/deps/include']
+          c_link_args = ['-L$PWD/deps/lib', '-Wl,-rpath,${PREFIX}/lib']
+          cpp_link_args = ['-L$PWD/deps/lib', '-Wl,-rpath,${PREFIX}/lib']
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'cortex-a53'
+          endian = 'little'
+          EOF
+          sed -i 's/^          //' cross.txt
+          cat cross.txt
+
+      - name: libjpeg-turbo (static)
+        run: |
+          git clone -q --depth 1 -b 3.0.4 https://github.com/libjpeg-turbo/libjpeg-turbo.git
+          cmake -S libjpeg-turbo -B jt -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API -DCMAKE_INSTALL_PREFIX=$DEPS \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
+          ninja -C jt install >/dev/null
+          ls $DEPS/lib $DEPS/lib/pkgconfig
+
+      - name: libexif (static)
+        run: |
+          git clone -q --depth 1 -b libexif-0_6_24-release https://github.com/libexif/libexif.git
+          cd libexif
+          autoreconf -fi >/dev/null 2>&1
+          CC=$TC/bin/aarch64-linux-android${API}-clang AR=$TC/bin/llvm-ar RANLIB=$TC/bin/llvm-ranlib CFLAGS="-fPIC -O2" \
+            ./configure --host=aarch64-linux-android --prefix=$DEPS --disable-shared --enable-static --disable-nls --disable-docs >/dev/null
+          make -j$(nproc) >/dev/null && make install >/dev/null
+          ls $DEPS/lib/pkgconfig
+
+      - name: libevent (static, for the cam tool)
+        run: |
+          git clone -q --depth 1 -b release-2.1.12-stable https://github.com/libevent/libevent.git
+          cd libevent
+          ./autogen.sh >/dev/null 2>&1
+          CC=$TC/bin/aarch64-linux-android${API}-clang AR=$TC/bin/llvm-ar RANLIB=$TC/bin/llvm-ranlib CFLAGS="-fPIC -O2" \
+            ./configure --host=aarch64-linux-android --prefix=$DEPS --disable-shared --enable-static \
+            --disable-openssl --disable-samples --disable-libevent-regress --disable-debug-mode >/dev/null
+          make -j$(nproc) >/dev/null && make install >/dev/null
+          ls $DEPS/lib/pkgconfig
+
+      - name: libcamera
+        run: |
+          git clone -q https://git.libcamera.org/libcamera/libcamera.git lcsrc
+          cd lcsrc
+          git checkout -q cc00c969   # pinned: the patches below are made against it
+          git log --oneline -1
+          for p in ../libcamera/patches/*.patch; do [ -f "$p" ] && { echo "apply $p"; git apply "$p"; }; done
+          # Bionic has no pthread_setaffinity_np: use the thread's tid
+          sed -i 's/pthread_setaffinity_np(thread_.native_handle(), /sched_setaffinity(pthread_gettid_np(thread_.native_handle()), /' src/libcamera/base/thread.cpp
+          # No gnutls/libcrypto here, so IPA signatures cannot be checked and every
+          # IPA would run isolated in a forked proxy (clone3 fails under Android).
+          # Trust the IPA modules built together with this libcamera instead.
+          python3 - <<'PY'
+          p = 'src/libcamera/ipa_manager.cpp'
+          s = open(p).read()
+          old = 'bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const\n{\n'
+          assert s.count(old) == 1
+          open(p, 'w').write(s.replace(old, old + '\treturn true;\t/* gta4lwifi: no crypto library, trust our own IPAs */\n'))
+          PY
+          # gta4lwifi's "reserved" dma-heap is a 16 MiB CMA pool that is already
+          # full; let the soft ISP output come from the system heap instead
+          sed -i '/"\/dev\/dma_heap\/reserved"/d' src/libcamera/dma_buf_allocator.cpp
+          # LineageOS' Samsung camera provider (CAMERA_NEEDS_SEC_GET_CAM_POS_V2)
+          # expects a get_cam_pos() slot right after get_camera_info() in
+          # camera_module_t: set_callbacks sits at 0x110 in its build
+          sed -i 's|^    int (\*get_camera_info)(int camera_id, struct camera_info \*info);|&\n    int (*get_cam_pos)(void);|' include/android/hardware/libhardware/include/hardware/camera_common.h
+          grep -n -A1 'get_camera_info)(int' include/android/hardware/libhardware/include/hardware/camera_common.h
+          git diff --stat
+          meson setup build --cross-file ../cross.txt --buildtype=release -Dwerror=false --prefix=$PREFIX --libdir=lib \
+            --sysconfdir=$PREFIX/etc --datadir=$PREFIX/share --libexecdir=$PREFIX/libexec \
+            -Dandroid=enabled -Dandroid_platform=generic \
+            -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=disabled \
+            -Dcam=enabled -Dcam-output-kms=disabled -Dcam-output-sdl3=disabled -Dcam-jpeg=disabled -Dapps-output-dng=disabled \
+            -Dqcam=disabled -Dlc-compliance=disabled -Dgstreamer=disabled -Dpycamera=disabled \
+            -Ddocumentation=disabled -Dtracing=disabled -Dudev=disabled -Dv4l2=false -Dtest=false
+          ninja -C build
+          DESTDIR=$PWD/../stage ninja -C build install >/dev/null
+
+      - name: gralloc shim (CrOS buffer info for Mesa, lets SurfaceFlinger import NV12)
+        run: |
+          H=lcsrc/include/android
+          mkdir -p stage$PREFIX/hw
+          $TC/bin/aarch64-linux-android${API}-clang -shared -fPIC -O2 -Wall \
+            -I$H/hardware/libhardware/include -I$H/system/core/include \
+            -o stage$PREFIX/hw/gralloc.cros_shim.so libcamera/gralloc_shim/gralloc_cros_shim.c
+          $TC/bin/llvm-readelf -s --dyn-syms stage$PREFIX/hw/gralloc.cros_shim.so | grep HMI
+
+      - name: Package
+        if: always()
+        run: |
+          mkdir -p dist
+          cp $TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so stage$PREFIX/lib/ 2>/dev/null || true
+          mkdir -p stage$PREFIX/etc/libcamera && cp libcamera/camera_hal.yaml stage$PREFIX/etc/libcamera/
+          find stage -type f | sort | head -100
+          tar -C stage -czf dist/libcamera-android.tar.gz . 2>/dev/null || true
+          find stage -name '*.so*' -type f -exec $TC/bin/llvm-readelf -d {} \; 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' | sort | uniq -c | head -40
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase9-libcamera
+          path: dist/*

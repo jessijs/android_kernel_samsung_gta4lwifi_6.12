@@ -1,0 +1,69 @@
+name: Build Phase 9 camera tools (static media-ctl, v4l2-ctl, yavta)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "6.12-*" ]
+    paths: [ ".github/workflows/build-phase9-tools.yml" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install ARM64 cross-compiler + meson
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu linux-libc-dev-arm64-cross meson ninja-build git pkg-config >/dev/null
+          aarch64-linux-gnu-gcc --version | head -1
+          mkdir -p dist
+          printf '%s\n' \
+            "[binaries]" \
+            "c = 'aarch64-linux-gnu-gcc'" \
+            "cpp = 'aarch64-linux-gnu-g++'" \
+            "ar = 'aarch64-linux-gnu-ar'" \
+            "strip = 'aarch64-linux-gnu-strip'" \
+            "pkg-config = 'false'" \
+            "[built-in options]" \
+            "c_link_args = ['-static']" \
+            "cpp_link_args = ['-static']" \
+            "[host_machine]" \
+            "system = 'linux'" \
+            "cpu_family = 'aarch64'" \
+            "cpu = 'cortex-a53'" \
+            "endian = 'little'" > cross.txt
+
+      - name: Build static yavta
+        run: |
+          git clone --depth 1 https://git.ideasonboard.org/yavta.git
+          cd yavta
+          git log --oneline -1
+          aarch64-linux-gnu-gcc -O2 -static -Iinclude -o ../dist/yavta yavta.c
+          aarch64-linux-gnu-strip ../dist/yavta
+
+      - name: Build static media-ctl and v4l2-ctl (v4l-utils)
+        run: |
+          git clone --depth 1 https://git.linuxtv.org/v4l-utils.git
+          cd v4l-utils
+          git log --oneline -1
+          meson setup build --cross-file ../cross.txt --buildtype=release \
+            -Ddefault_library=static -Dprefer_static=true \
+            -Dbpf=disabled -Dgconv=disabled -Djpeg=disabled -Dlibdvbv5=disabled \
+            -Dqv4l2=disabled -Dqvidcap=disabled -Dudevdir=/tmp -Dsystemdsystemunitdir=/tmp \
+            -Dv4l-plugins=false -Dv4l-wrappers=false -Ddoxygen-doc=disabled \
+            -Dv4l2-tracer=disabled
+          ninja -C build utils/media-ctl/media-ctl utils/v4l2-ctl/v4l2-ctl
+          cp build/utils/media-ctl/media-ctl build/utils/v4l2-ctl/v4l2-ctl ../dist/
+          aarch64-linux-gnu-strip ../dist/media-ctl ../dist/v4l2-ctl
+
+      - name: Check
+        if: always()
+        run: |
+          file dist/* || true
+          sha256sum dist/* || true
+
+      - name: Upload tools
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta4lwifi-phase9-tools
+          path: dist/*

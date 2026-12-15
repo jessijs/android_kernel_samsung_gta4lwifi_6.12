@@ -1,0 +1,100 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 74981af..17e0b7e 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -674,6 +674,28 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			break;
+ 		}
+ 
++		/*
++		 * The software ISP produces a single processed stream: rather
++		 * than adding one for JPEG, encode from the largest stream.
++		 */
++		if (index < 0 && !streamConfigs.empty()) {
++			size_t largest = 0;
++			for (size_t i = 1; i < streamConfigs.size(); ++i) {
++				if (streamConfigs[largest].config.size <
++				    streamConfigs[i].config.size)
++					largest = i;
++			}
++
++			LOG(HAL, Info)
++				<< "Android JPEG stream encoded from libcamera stream "
++				<< largest << " (single processed stream)";
++
++			type = CameraStream::Type::Mapped;
++			index = largest;
++			streamConfigs[largest].streams[0].stream->usage |=
++				GRALLOC_USAGE_SW_READ_OFTEN;
++		}
++
+ 		/*
+ 		 * Without a compatible match for JPEG encoding we must
+ 		 * introduce a new stream to satisfy the request requirements.
+@@ -728,16 +750,32 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		}
+ 	}
+ 
++	std::vector<std::pair<PixelFormat, Size>> requested;
++	for (const StreamConfiguration &cfg : *config)
++		requested.emplace_back(cfg.pixelFormat, cfg.size);
++
+ 	switch (config->validate()) {
+ 	case CameraConfiguration::Valid:
+ 		break;
+-	case CameraConfiguration::Adjusted:
++	case CameraConfiguration::Adjusted: {
+ 		LOG(HAL, Info) << "Camera configuration adjusted";
+ 
+-		for (const StreamConfiguration &cfg : *config)
++		/*
++		 * Only fail when the format or size changed: an adjusted
++		 * colour space (Unset -> sYCC from the software ISP) is fine.
++		 */
++		bool changed = false;
++		for (const auto &[i, cfg] : utils::enumerate(*config)) {
+ 			LOG(HAL, Info) << " - " << cfg.toString();
++			if (cfg.pixelFormat != requested[i].first ||
++			    cfg.size != requested[i].second)
++				changed = true;
++		}
+ 
+-		return -EINVAL;
++		if (changed)
++			return -EINVAL;
++		break;
++	}
+ 	case CameraConfiguration::Invalid:
+ 		LOG(HAL, Info) << "Camera configuration invalid";
+ 		return -EINVAL;
+diff --git a/src/android/jpeg/post_processor_jpeg.cpp b/src/android/jpeg/post_processor_jpeg.cpp
+index 222fcdb..5ef6627 100644
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -36,17 +36,21 @@ PostProcessorJpeg::PostProcessorJpeg(CameraDevice *const device)
+ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
+ 				 const StreamConfiguration &outCfg)
+ {
+-	if (inCfg.size != outCfg.size) {
+-		LOG(JPEG, Error) << "Mismatch of input and output stream sizes";
+-		return -EINVAL;
+-	}
++	/*
++	 * A pipeline that produces a single processed stream (the software
++	 * ISP) feeds the JPEG encoder from the preview stream: encode at the
++	 * source size, which the JPEG itself carries.
++	 */
++	if (inCfg.size != outCfg.size)
++		LOG(JPEG, Warning) << "JPEG encoded at " << inCfg.size
++				   << " instead of " << outCfg.size;
+ 
+ 	if (outCfg.pixelFormat != formats::MJPEG) {
+ 		LOG(JPEG, Error) << "Output stream pixel format is not JPEG";
+ 		return -EINVAL;
+ 	}
+ 
+-	streamSize_ = outCfg.size;
++	streamSize_ = inCfg.size;
+ 
+ 	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
+ 

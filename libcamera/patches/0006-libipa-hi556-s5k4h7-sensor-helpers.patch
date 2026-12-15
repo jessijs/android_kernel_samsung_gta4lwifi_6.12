@@ -1,0 +1,37 @@
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index c5c8a44..d28718b 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -569,6 +569,32 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperImx214, "imx214")
+ 
++class CameraSensorHelperHi556 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperHi556()
++	{
++		/* 64 at 10 bits; analogue gain is 1 + code / 16 (code 0-240). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 16, 0, 16 };
++		exposureMargin_ = 6;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperHi556, "hi556")
++
++class CameraSensorHelperS5k4h7 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k4h7()
++	{
++		/* 64 at 10 bits; analogue gain is code / 32 (0x20 = 1x). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++		exposureMargin_ = 8;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperS5k4h7, "s5k4h7")
++
+ class CameraSensorHelperImx219 : public CameraSensorHelper
+ {
+ public:

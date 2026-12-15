@@ -1,0 +1,33 @@
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 00976f9..b26cea3 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -1349,8 +1349,17 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		unsigned int fps =
+ 			static_cast<unsigned int>(floor(1e9 / entry.minFrameDurationNsec));
+ 
+-		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30)
+-			continue;
++		/*
++		 * gta4lwifi: the frame duration limits follow the sensor's
++		 * current blanking, which the AGC stretches in low light. Do
++		 * not drop the YUV streams then, or the app has no preview
++		 * stream at all; report them at 30 fps instead.
++		 */
++		int64_t minFrameDuration = entry.minFrameDurationNsec;
++		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30) {
++			fps = 30;
++			minFrameDuration = 33333333;
++		}
+ 
+ 		/*
+ 		 * Collect the FPS of the maximum YUV output size to populate
+@@ -1373,7 +1382,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		minFrameDurations.push_back(entry.androidFormat);
+ 		minFrameDurations.push_back(entry.resolution.width);
+ 		minFrameDurations.push_back(entry.resolution.height);
+-		minFrameDurations.push_back(entry.minFrameDurationNsec);
++		minFrameDurations.push_back(minFrameDuration);
+ 
+ 		LOG(HAL, Debug)
+ 			<< "Output Stream: " << utils::hex(entry.androidFormat)
