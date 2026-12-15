@@ -1,0 +1,15 @@
+service vendor.camera.provider /vendor/bin/hw/android.hardware.camera.provider-service.samsung
+    interface aidl android.hardware.camera.provider.ICameraProvider/internal/0
+    class hal
+    user cameraserver
+    group audio camera input drmrpc usb
+    ioprio rt 4
+    capabilities SYS_NICE
+    task_profiles CameraServiceCapacity MaxPerformance
+
+# gta4lwifi 6.12 (phase 9.5): libcamera HAL + soft ISP from /data/vendor/libcamera,
+# and the gralloc0 CrOS shim that lets Mesa import NV12 camera buffers.
+on post-fs-data
+    mount none /data/vendor/libcamera /vendor/lib64/camera bind
+    mount none /data/vendor/libcamera/lib/libcamera-hal.so /vendor/lib64/hw/camera.qcom.so bind
+    mount none /data/vendor/libcamera/hw/gralloc.cros_shim.so /vendor/lib64/hw/gralloc.default.so bind

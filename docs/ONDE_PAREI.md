@@ -65,11 +65,12 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 - MTP + adb funcionando desde a Fase 6 (Type-C em modo duplo). Backup antigo do `persist.sys.usb.config` em `C:\k612\run29\persistent_properties.bak`.
 - Para voltar ao normal: gravar `boot_backup.img` e `dtbo_backup.img` (backups em `C:\k612`).
 
-## Fase 9: câmeras (`6.12-phase9-camera`)
+## Fase 9: câmeras (`6.12-phase9-camera`) 🟩
 
 - 🟩 9.1: driver CAMSS do Linux 6.18 compila no 6.12 e sobe no tablet (boot `p9a_v1`).
 - 🟩 9.2: T500 não tem PM8008; câmera traseira S5K4H7 responde no CCI 0 com o ID `0x487B` (boot `p9c_v1`, energia pelos GPIO 26/83/93).
 - 🟩 9.3: driver V4L2 do S5K4H7 manda 3264x2448 RAW10 a 30 fps; barras de teste e foto real capturadas (boot `p9f_v1`, patch `0015` no clock da câmera).
 - 🟩 9.4: câmera frontal é uma Hynix Hi-556 (0x28, MCLK1, gpio66): driver `hi556` + CSIPHY2 (patch `0016`), 2592x1944 a 30 fps capturada (boot `p9j_v1`).
-- ⬜ 9.5: libcamera no Android (app de câmera).
+- 🟩 9.5: as duas câmeras no app de câmera do Android: libcamera (pipeline simple + ISP por software) como HAL do provider Samsung da Lineage, preview NV12, foto JPEG, shim de gralloc para o Mesa ler NV12; tudo em `/data/vendor/libcamera` com bind mounts no rc do provider (backup `rc_baks\...samsung.rc.pre9e.bak`).
+- Pendências da câmera para a Fase 10: foco automático da traseira (driver do motor de foco), imagem piscando no preview, modo 2x2 da traseira (preview mais leve), detecção do sensor frontal (Hi-556 ou S5K5E9).
 - Pendências para a Fase 10: USB solta quando o tablet dorme com cabo; "Carregando" com corrente negativa na porta do PC; som de carregamento picotado no primeiro som depois de acordar.
