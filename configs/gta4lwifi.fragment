@@ -268,3 +268,7 @@ CONFIG_VIDEO_S5K_IDENT=y
 CONFIG_VIDEO_S5K4H7=y
 # Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
 CONFIG_VIDEO_HI556=y
+# Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not
+# overwritten in the first 30 s of boot
+CONFIG_LOG_BUF_SHIFT=21
+CONFIG_LOG_CPU_MAX_BUF_SHIFT=13

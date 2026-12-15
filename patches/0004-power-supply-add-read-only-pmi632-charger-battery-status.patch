@@ -31,7 +31,7 @@ call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 858 +++++++++++++++++++++++++
+ drivers/power/supply/pmi632_chg_lite.c | 877 +++++++++++++++++++++++++
  3 files changed, 871 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
@@ -74,7 +74,7 @@ new file mode 100644
 index 0000000..8b2d020
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,858 @@
+@@ -0,0 +1,877 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -215,6 +215,8 @@ index 0000000..8b2d020
 +	/* wall charger input current limit */
 +	bool dcp_hc;
 +	unsigned int icl_cfg_saved, icl_opts_saved;
++	/* stay awake while a PC/host port (SDP/CDP) is connected */
++	bool pc_awake;
 +	int sdam_soc;			/* last SOC written to SDAM */
 +	int ntc_mv;			/* last battery NTC reading */
 +	bool ntc_warned;
@@ -747,12 +749,29 @@ index 0000000..8b2d020
 +static void pmi632_update_icl(struct pmi632_chg *chg, int online)
 +{
 +	unsigned int apsd;
-+	bool dcp = false;
++	bool dcp = false, pc = false;
 +	int rc;
 +
-+	if (online && !pmi632_read(chg, APSD_RESULT_STATUS, &apsd))
++	if (online && !pmi632_read(chg, APSD_RESULT_STATUS, &apsd)) {
 +		dcp = !(apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) &&
 +		      (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
++		pc = apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT);
++	}
++
++	/*
++	 * Like the stock kernel, do not suspend while plugged into a PC: the
++	 * USB controller loses the link in system suspend, so the host sees
++	 * the tablet disconnect and reconnect every time it sleeps.
++	 */
++	if (pc != chg->pc_awake) {
++		if (pc)
++			pm_stay_awake(chg->dev);
++		else
++			pm_relax(chg->dev);
++		chg->pc_awake = pc;
++		dev_info(chg->dev, "PC port %s\n",
++			 pc ? "connected, staying awake" : "gone");
++	}
 +
 +	if (dcp == chg->dcp_hc)
 +		return;
