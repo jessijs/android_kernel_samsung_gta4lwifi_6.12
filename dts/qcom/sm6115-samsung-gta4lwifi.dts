@@ -1466,3 +1466,26 @@
 		max-speed = <3200000>;
 	};
 };
+
+/*
+ * sm6115.dtsi has cluster PSCI IDs this firmware does not accept: the CPUs
+ * left the cluster states at once, so s2idle was a busy loop and
+ * CLOCK_MONOTONIC kept running while suspended (system_server watchdog kills).
+ * IDs composed as the stock lpm-levels do: CPU PC (0x3), L2 GDHS (0x2 << 4) or
+ * PC (0x4 << 4), affinity level 1, power down.
+ */
+&CLUSTER_0_SLEEP_0 {
+	arm,psci-suspend-param = <0x41000023>;
+};
+
+&CLUSTER_0_SLEEP_1 {
+	arm,psci-suspend-param = <0x41000043>;
+};
+
+&CLUSTER_1_SLEEP_0 {
+	arm,psci-suspend-param = <0x41000023>;
+};
+
+&CLUSTER_1_SLEEP_1 {
+	arm,psci-suspend-param = <0x41000043>;
+};

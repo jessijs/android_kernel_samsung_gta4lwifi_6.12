@@ -2,7 +2,8 @@
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
 Branch atual: `6.12-phase10` (último commit de código `1037faa`). Fases 1 a 9 concluídas e mergeadas na `main` (PRs #1 a #10).
-Kernel gravado no tablet: `C:\k612\phase10\boot_los24_612_p10b_v1.img` (SHA-256 `0213f13a…d29e4b`, CI `49681299759`), no LineageOS 24.
+Kernel gravado no tablet: `C:\k612\phase10\boot_los24_612_p10c_v1.img` (SHA-256 `a2a524c2…733f7f`), no LineageOS 24. É a `p10b_v1` (CI `49681299759`) com 4 valores trocados no DTB.
+Se a `p10c_v1` der problema: `C:\k612\phase10\boot_los24_612_p10b_v1.img` (SHA-256 `0213f13a…d29e4b`).
 Para voltar à imagem anterior: `C:\k612\phase9\boot_los24_612_p9j_nmi.img` (SHA-256 `6A364960…8E0725`). Ela tem câmera, mas reinicia sozinha dormindo. A `C:\k612\phase8\boot_los24_612_p8f_v1.img` não tem câmera e ficou 11h34 sem reiniciar.
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
@@ -12,8 +13,9 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 - 🟨 10.1 sono e energia:
   - 🟩 **Reinício dormindo, causa achada:** o driver `i2c-qcom-cci` (barramento das câmeras) deixava um clock ligado a cada despertar. Na `p9a_v1`, o teste acelerado reiniciou na 4ª suspensão com o driver ligado (uma rodada só) e fez 285 suspensões sem reiniciar com ele desligado.
   - 🟩 **Correção:** patch `0018` (commit `1037faa`, igual ao mainline). A `p10b_v1` fez 282 suspensões no teste acelerado sem reiniciar.
-  - 🟨 **Teste da noite sem cabo:** começou em 15/12 às 22h56 com 59% e foi interrompido pelo reinício abaixo. O registro minuto a minuto parou ali. Precisa ser repetido.
-  - ⬜ **Reinício ao ligar e tirar o cabo USB rápido** (16/12, por volta de 00h33, na `p10b_v1`): sem explicação ainda, o registro não foi lido. Não dar o problema dos reinícios como resolvido antes disso.
+  - 🟩 **Queda do Android às 00h33 de 16/12 (não foi reinício do kernel):** o watchdog do Android disparou com o `ActivityManager` ocioso. No sono, os processadores entravam e saíam do modo de economia sem parar (366 mil vezes em 30 s) e o relógio monotônico continuava andando. Causa: os códigos PSCI dos clusters no `sm6115.dtsi` não batem com os do stock. Corrigidos no DTS do tablet (`0x41000023` e `0x41000043`). Na `p10c_v1`, o mesmo teste deu 1 sono contínuo, e o teste acelerado fez 296 suspensões sem reiniciar.
+  - 🟨 **Noite sem cabo:** falta fazer na `p10c_v1`. A noite de 15 para 16/12 não valeu, porque uma trava do script de leitura manteve o tablet acordado. Antes de cada noite, conferir que `/sys/power/wake_lock` está vazio.
+  - ⬜ A porcentagem da bateria pulou de 49% para 31% num reinício, com o cabo ligado (estimativa refeita pela tensão do boot). Rever a regra de usar o valor salvo.
   - ⬜ Temperatura da bateria parada em 26,2 °C (469 mV), até carregando. Não confiar nessa leitura. Hipótese: a bateria trocada tem um resistor fixo de 10 kΩ no lugar do sensor. Para confirmar, ler o canal de 100k: ~170 mV fixos apoiam a hipótese.
   - ⬜ Conferir se o USB para de cair com o tablet dormindo ligado ao PC (a mudança já está na `p10b_v1`, falta testar).
   - ⬜ "Carregando" com corrente negativa na porta do PC.
@@ -24,9 +26,9 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
 - ⬜ 10.6 pacote portável (boot + dtbo + script com as mudanças do vendor), que sirva também no vendor da LineageOS 23.2. Fixar o commit do kernel base: hoje o CI sempre pega o mais novo do `android16-6.12`.
 
 ### Próximo passo, na ordem
-1. Ligar o tablet no PC e ler o registro do reinício do USB **antes** de reiniciar ou gravar qualquer coisa: `C:\k612\phase10\collect_soak.ps1 -Tag p10b -Hours 16` (copia o registro, o pstore, o `/cache/k612` e o dropbox para `C:\k612\phase10\soak_p10b_*`). No dropbox, um `SYSTEM_LAST_KMSG` sem a linha `reboot: Res` é um reinício sujo.
-2. Achar a causa e tentar repetir, ligando e tirando o cabo.
-3. Repetir a noite sem cabo: `sh /data/local/tmp/start_soak.sh <tag>` no tablet (adb root).
+1. Noite sem cabo na `p10c_v1` (o registro já está ligado, `soak_p10c`). De manhã: `C:\k612\phase10\collect_soak.ps1 -Tag p10c -Hours 16`.
+2. Conferir: mesmo boot, nenhum `system_server_watchdog` novo no dropbox, suspensões subindo e o gasto de bateria.
+3. Compilar no CI com a correção do DTS e gravar a imagem do CI no lugar da `p10c_v1`.
 4. Se passar, seguir para o resto do 10.1 e depois 10.2 a 10.6.
 
 Ferramentas em `C:\k612\phase10`: `flashtest.ps1` (grava e confere o boot), `stress_run.ps1 -Tag <tag> -Cycles 300` (teste acelerado de sono), `start_soak.sh` e `collect_soak.ps1` (teste longo).
