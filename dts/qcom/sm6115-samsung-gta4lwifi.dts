@@ -273,6 +273,108 @@
 			no-map;
 		};
 	};
+
+	/*
+	 * Phase 10 (Etapa 8): CPU -> DDR interconnect scaling via qcom-cpufreq-hw
+	 * (replaces downstream memlat/computemon). Frequencies match the SM6115
+	 * hardware LUT; opp-peak-kBps follows stock ddr4-map (MHz * 4000 kBps,
+	 * as sm6115 icc-rpm divides peak_bw by ebi.buswidth = 4). Uses
+	 * RPM_ACTIVE_TAG on the CPU nodes so DDR still drops in suspend.
+	 */
+	cpu0_opp_table: opp-table-cpu0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			opp-peak-kBps = <800000>;
+		};
+
+		opp-614400000 {
+			opp-hz = /bits/ 64 <614400000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-1017600000 {
+			opp-hz = /bits/ 64 <1017600000>;
+			opp-peak-kBps = <1804000>;
+		};
+
+		opp-1305600000 {
+			opp-hz = /bits/ 64 <1305600000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1420800000 {
+			opp-hz = /bits/ 64 <1420800000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1612800000 {
+			opp-hz = /bits/ 64 <1612800000>;
+			opp-peak-kBps = <3072000>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			opp-peak-kBps = <4068000>;
+		};
+	};
+
+	cpu4_opp_table: opp-table-cpu4 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			opp-peak-kBps = <800000>;
+		};
+
+		opp-652800000 {
+			opp-hz = /bits/ 64 <652800000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-902400000 {
+			opp-hz = /bits/ 64 <902400000>;
+			opp-peak-kBps = <1804000>;
+		};
+
+		opp-1056000000 {
+			opp-hz = /bits/ 64 <1056000000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1401600000 {
+			opp-hz = /bits/ 64 <1401600000>;
+			opp-peak-kBps = <3072000>;
+		};
+
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			opp-peak-kBps = <4068000>;
+		};
+
+		opp-1612800000 {
+			opp-hz = /bits/ 64 <1612800000>;
+			opp-peak-kBps = <4068000>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			opp-peak-kBps = <5412000>;
+		};
+
+		opp-2016000000 {
+			opp-hz = /bits/ 64 <2016000000>;
+			opp-peak-kBps = <7216000>;
+		};
+	};
 };
 
 /*
@@ -934,34 +1036,58 @@
  */
 &CPU0 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU1 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU2 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU3 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU4 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU5 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU6 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU7 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &{/thermal-zones/cpu4-thermal} {
@@ -1234,36 +1360,42 @@
 };
 
 &gpu_opp_table {
-	opp-320000000 {
-		opp-peak-kBps = <1720000>;
-	};
+	/* Keep 465 MHz as active floor (runtime_suspend still drops clocks/ICC to 0). */
+	/delete-node/ opp-320000000;
 
 	opp-465000000 {
-		opp-peak-kBps = <2929000>;
+		opp-peak-kBps = <3072000>;
+		opp-avg-kBps = <1536000>;
 	};
 
 	opp-600000000 {
-		opp-peak-kBps = <3879000>;
+		opp-peak-kBps = <4068000>;
+		opp-avg-kBps = <2034000>;
 	};
 
 	opp-745000000 {
 		opp-peak-kBps = <5412000>;
+		opp-avg-kBps = <2706000>;
 	};
 
 	opp-820000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <6220000>;
+		opp-avg-kBps = <3110000>;
 	};
 
 	opp-900000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 
 	opp-950000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 
 	opp-980000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 };
 
