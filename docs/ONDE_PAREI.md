@@ -14,13 +14,15 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
   - 🟩 **Reinício dormindo, causa achada:** o driver `i2c-qcom-cci` (barramento das câmeras) deixava um clock ligado a cada despertar. Na `p9a_v1`, o teste acelerado reiniciou na 4ª suspensão com o driver ligado (uma rodada só) e fez 285 suspensões sem reiniciar com ele desligado.
   - 🟩 **Correção:** patch `0018` (commit `1037faa`, igual ao mainline). A `p10b_v1` fez 282 suspensões no teste acelerado sem reiniciar.
   - 🟩 **Queda do Android às 00h33 de 16/12 (não foi reinício do kernel):** o watchdog do Android disparou com o `ActivityManager` ocioso. No sono, os processadores entravam e saíam do modo de economia sem parar (366 mil vezes em 30 s) e o relógio monotônico continuava andando. Causa: os códigos PSCI dos clusters no `sm6115.dtsi` não batem com os do stock. Corrigidos no DTS do tablet (`0x41000023` e `0x41000043`). Na `p10c_v1`, o mesmo teste deu 1 sono contínuo, e o teste acelerado fez 296 suspensões sem reiniciar.
-  - 🟨 **Noite sem cabo:** falta fazer na `p10c_v1`. A noite de 15 para 16/12 não valeu, porque uma trava do script de leitura manteve o tablet acordado. Antes de cada noite, conferir que `/sys/power/wake_lock` está vazio.
+  - 🟩 **Noite sem cabo (`p10c_v1`, LOS 24):** PASSOU (17/12, 11h00 sem reiniciar, 0 eventos novos no dropbox, +115 suspensões `296 → 411`, bateria `34% → 32%` em ~10 h fora do cabo).
   - ⬜ A porcentagem da bateria pulou de 49% para 31% num reinício, com o cabo ligado (estimativa refeita pela tensão do boot). Rever a regra de usar o valor salvo.
-  - ⬜ Temperatura da bateria parada em 26,2 °C (469 mV), até carregando. Não confiar nessa leitura. Hipótese: a bateria trocada tem um resistor fixo de 10 kΩ no lugar do sensor. Para confirmar, ler o canal de 100k: ~170 mV fixos apoiam a hipótese.
+  - 🟩 **Temperatura da bateria parada em 26,2 °C (causa confirmada em 17/12):** teste de aquecimento de 14 min na LineageOS 23.2 (`p10c_v1`, tela no brilho máximo + 6 workers de CPU no cabo) elevou o SoC de `45,0 → 76,5 °C`, `pm6125_die` de `39,8 → 49,2 °C` e `chg_temp` de `34,7 → 39,9 °C`, enquanto `bat_therm_30k` (`0x2a`) ficou travado em `469,72–469,92 mV` (10,03 kΩ) e `bat_therm_100k` (`0x4a`) em `170,18–170,44 mV` (10,00 kΩ). Confirmado **resistor fixo de 10 kΩ** na bateria paralela deste tablet — driver ADC e tabela NTC stock estão corretos (mas **não** servem como proteção térmica neste aparelho específico).
   - ⬜ Conferir se o USB para de cair com o tablet dormindo ligado ao PC (a mudança já está na `p10b_v1`, falta testar).
   - ⬜ "Carregando" com corrente negativa na porta do PC.
 - ⬜ 10.2 áudio: chiado no primeiro som ao acordar; `va_macro` que falhou uma vez no boot (sem placa de som).
-- ⬜ 10.3 ZRAM (swap está em 0K) e cartão SD.
+- 🟨 10.3 ZRAM e cartão SD:
+  - 🟩 **ZRAM (`lz4`, 50% da RAM):** configurado e verificado na LineageOS 23.2 (`1315 MB` = 50% dos `2631 MB`, `/sys/block/zram0/comp_algorithm = [lz4]`, `page-cluster = 0`, `init.ramplus.rc` + `fstab.ramplus` editados in-place); `CONFIG_ZRAM_BACKEND_LZ4=y` e `CONFIG_ZRAM_DEF_COMP_LZ4=y` adicionados em `configs/gta4lwifi.fragment` (pendente commit/build).
+  - ⬜ Cartão SD (`sdhci@4784000`) e `fstab`.
 - ⬜ 10.4 câmera: rotação e fotos invertidas, preview piscando, pouca luz, modo 2x2, foco da traseira, detecção da frontal (Hi-556 ou S5K5E9). Na `p10b_v1` a câmera foi detectada, mas nenhuma foto foi testada. O Joao ainda vai decidir o quanto fazer aqui.
 - ⬜ 10.5 KernelSU-Next e depois SELinux enforcing.
 - ⬜ 10.6 pacote portável (boot + dtbo + script com as mudanças do vendor), que sirva também no vendor da LineageOS 23.2. Fixar o commit do kernel base: hoje o CI sempre pega o mais novo do `android16-6.12`.
