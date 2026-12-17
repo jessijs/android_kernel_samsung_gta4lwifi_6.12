@@ -96,6 +96,7 @@
 
 	aliases {
 		mmc0 = &sdhc_1;
+		mmc1 = &sdhc_2;
 		serial1 = &uart3;
 	};
 
@@ -551,6 +552,21 @@
 	status = "okay";
 };
 
+/* microSD card slot (stock: P85946 fragment@48, mmc@4784000, 4-bit, UHS-I) */
+&sdhc_2 {
+	vmmc-supply = <&pm6125_l22>;
+	vqmmc-supply = <&pm6125_l5>;
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sdc2_state_on &sdc2_cd_default>;
+	pinctrl-1 = <&sdc2_state_off &sdc2_cd_sleep>;
+
+	cd-gpios = <&tlmm 88 GPIO_ACTIVE_HIGH>;
+	no-sdio;
+	no-mmc;
+	status = "okay";
+};
+
 /*
  * Phase 1 boot 4 died with TZBSP_ERR_FATAL_NOC_ERROR while probing the TLMM
  * (last log line: probing sm6115-tlmm). The downstream 4.19 driver exposes
@@ -560,6 +576,21 @@
 &tlmm {
 	/* 14-17: QUP SPI owned by TZ (boot 5 reset reading gpio 14 ctl) */
 	gpio-reserved-ranges = <14 4>, <113 1>;
+
+	/* stock cd_on / cd_off for sdhc_2 (gpio88) */
+	sdc2_cd_default: sdc2-cd-default-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	sdc2_cd_sleep: sdc2-cd-sleep-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	mdss_dsi_reset_active: mdss-dsi-reset-active-state {
 		pins = "gpio81";
@@ -715,6 +746,13 @@
 			regulator-always-on;
 		};
 
+		/* microSD I/O supply (1.8 V / 2.96 V UHS-I switching, stock L5A) */
+		pm6125_l5: l5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
+		};
+
 		pm6125_l8: l8 {
 			regulator-min-microvolt = <640000>;
 			regulator-max-microvolt = <640000>;
@@ -772,6 +810,13 @@
 			regulator-min-microvolt = <2400000>;
 			regulator-max-microvolt = <2400000>;
 			regulator-always-on;
+		};
+
+		/* microSD card VDD supply (2.96 V, stock L22A) */
+		pm6125_l22: l22 {
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
 		};
 
 		pm6125_l23: l23 {
