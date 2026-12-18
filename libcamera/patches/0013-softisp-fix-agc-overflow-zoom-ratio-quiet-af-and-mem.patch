@@ -1,0 +1,296 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 9f923b8f..f0cc0590 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -900,12 +900,46 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	/* Translate the Android request settings to libcamera controls. */
+ 	ControlList &controls = descriptor->request_->controls();
+ 	camera_metadata_ro_entry_t entry;
+-	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
++
++	/*
++	 * gta4lwifi: Android 11+ CameraX/Aperture sends ANDROID_CONTROL_ZOOM_RATIO
++	 * (0x1002f, float 1.0..4.0) while keeping ANDROID_SCALER_CROP_REGION at
++	 * the full active array. Translate zoomRatio into a centered ScalerCrop.
++	 */
++	constexpr uint32_t kTagControlZoomRatio = 0x1002f;
++	float zoomRatio = 1.0f;
++	const bool hasZoomRatio =
++		settings.getEntry(kTagControlZoomRatio, &entry) && entry.count >= 1;
++	if (hasZoomRatio)
++		zoomRatio = std::clamp(*entry.data.f, 1.0f, 4.0f);
++
++	if (zoomRatio > 1.005f) {
++		const auto activeAreas =
++			camera_->properties().get(properties::PixelArrayActiveAreas);
++		if (activeAreas && !activeAreas->empty()) {
++			const Rectangle &active = (*activeAreas)[0];
++			const unsigned int w = std::max(
++				64u, static_cast<unsigned int>(active.width / zoomRatio));
++			const unsigned int h = std::max(
++				64u, static_cast<unsigned int>(active.height / zoomRatio));
++			Rectangle cropRegion{
++				active.x + static_cast<int>((active.width - w) / 2),
++				active.y + static_cast<int>((active.height - h) / 2),
++				w, h
++			};
++			controls.set(controls::ScalerCrop, cropRegion);
++		}
++	} else if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
+ 		const int32_t *data = entry.data.i32;
+ 		Rectangle cropRegion{ data[0], data[1],
+ 				      static_cast<unsigned int>(data[2]),
+ 				      static_cast<unsigned int>(data[3]) };
+ 		controls.set(controls::ScalerCrop, cropRegion);
++	} else if (hasZoomRatio) {
++		const auto activeAreas =
++			camera_->properties().get(properties::PixelArrayActiveAreas);
++		if (activeAreas && !activeAreas->empty())
++			controls.set(controls::ScalerCrop, (*activeAreas)[0]);
+ 	}
+ 
+ 	if (settings.getEntry(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, &entry)) {
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index 0c5ad469..36504796 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -778,8 +778,24 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 		return { exposureModeHelper.splitExposure(10ms), yTarget };
+ 	}
+ 
++	/*
++	 * gta4lwifi: ignore blank/all-zero frames (common right after streamon
++	 * or mode switches), otherwise estimateInitialGain() multiplies by 1e8
++	 * during startup (speed=1.0) and pins filteredExposure_ at max for
++	 * hundreds of frames.
++	 */
++	const double baseY = params.traits.estimateLuminance(1.0);
++	if (params.yHist.total() == 0 || (frameCount_ < 5 && baseY < 1e-4)) {
++		utils::Duration fallback =
++			filteredExposure_ > 0s
++				? filteredExposure_
++				: std::clamp<utils::Duration>(params.effectiveExposureValue, 5ms, 33ms);
++		return { exposureModeHelper.splitExposure(fallback), yTarget };
++	}
++
+ 	double gain = estimateInitialGain(params.traits, yTarget);
+ 	gain = constraintClampGain(params, gain);
++	gain = std::clamp(gain, 0.05, 8.0);
+ 
+ 	/*
+ 	 * We don't check whether we're already close to the target, because
+@@ -789,12 +805,15 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 	 */
+ 
+ 	utils::Duration newExposureValue = params.effectiveExposureValue * gain;
++	newExposureValue = std::clamp<utils::Duration>(newExposureValue, 100us, 1200ms);
+ 
+ 	/*
+ 	 * We filter the exposure value to make sure changes are not too jarring
+ 	 * from frame to frame.
+ 	 */
+ 	newExposureValue = filterExposure(newExposureValue);
++	newExposureValue = std::clamp<utils::Duration>(newExposureValue, 100us, 1200ms);
++	filteredExposure_ = newExposureValue;
+ 
+ 	frameCount_++;
+ 	return { exposureModeHelper.splitExposure(newExposureValue), yTarget };
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 075cf41f..76b05c5e 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -20,6 +20,7 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <string>
++#include <unistd.h>
+ #include <unordered_map>
+ #include <utility>
+ #include <vector>
+@@ -759,10 +760,30 @@ void SimpleCameraData::afMoveLens(int32_t pos)
+ 		return;
+ 
+ 	pos = std::clamp<int32_t>(pos, 0, 1023);
+-	if (pos != afPos_) {
+-		lens->setFocusPosition(pos);
+-		afPos_ = pos;
++	if (afPos_ < 0)
++		afPos_ = 0;
++	if (pos == afPos_)
++		return;
++
++	/*
++	 * gta4lwifi: dw9714 writes the DAC directly without slew control;
++	 * ramp large jumps in gentle steps so the voice coil stays silent.
++	 */
++	constexpr int32_t kMaxStep = 36;
++	int32_t cur = afPos_;
++	while (cur != pos) {
++		int32_t diff = pos - cur;
++		if (diff > kMaxStep)
++			cur += kMaxStep;
++		else if (diff < -kMaxStep)
++			cur -= kMaxStep;
++		else
++			cur = pos;
++		lens->setFocusPosition(cur);
++		if (cur != pos)
++			usleep(2500);
+ 	}
++	afPos_ = pos;
+ }
+ 
+ void SimpleCameraData::afStart()
+@@ -770,7 +791,7 @@ void SimpleCameraData::afStart()
+ 	if (!sensor_ || !sensor_->focusLens())
+ 		return;
+ 
+-	afBestPos_ = 384;
++	afBestPos_ = 340;
+ 	afBestScore_ = 0;
+ 	afLockedScore_ = 0;
+ 	afLockedLuma_ = 0;
+@@ -787,9 +808,9 @@ void SimpleCameraData::afStart()
+ 
+ 	afPhase_ = AfPhase::CoarseScan;
+ 	afState_ = controls::AfStateScanning;
+-	afPos_ = -1;
+-	afMoveLens(64);
+-	afSkipFrames_ = 2;
++	afPos_ = 0;
++	afMoveLens(180);
++	afSkipFrames_ = 1;
+ }
+ 
+ void SimpleCameraData::afStop()
+@@ -846,7 +867,7 @@ void SimpleCameraData::afProcessRequest(const ControlList &controls)
+ 				afState_ = controls::AfStateScanning;
+ 				afStepIdx_ = 0;
+ 				afBestScore_ = 0;
+-				afMoveLens(64);
++				afMoveLens(180);
+ 				afSkipFrames_ = 1;
+ 			} else {
+ 				afPhase_ = AfPhase::Idle;
+@@ -870,7 +891,7 @@ void SimpleCameraData::afProcessRequest(const ControlList &controls)
+ 			afStepIdx_ = 0;
+ 			afBestScore_ = 0;
+ 			afBlurCount_ = 0;
+-			afMoveLens(64);
++			afMoveLens(180);
+ 			afSkipFrames_ = 1;
+ 		} else if (*trigger == controls::AfTriggerCancel) {
+ 			if (afMode_ == controls::AfModeAuto) {
+@@ -886,8 +907,8 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 	if (!sensor_ || !sensor_->focusLens() || !swIsp_)
+ 		return;
+ 
+-	static constexpr std::array<int32_t, 8> kCoarseSteps = {
+-		64, 176, 288, 400, 512, 624, 736, 848
++	static constexpr std::array<int32_t, 6> kCoarseSteps = {
++		180, 260, 340, 420, 500, 580
+ 	};
+ 
+ 	const auto [score, luma] = swIsp_->lastFocusStats();
+@@ -905,8 +926,8 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 			afSkipFrames_ = 1;
+ 		} else {
+ 			afFineSteps_.clear();
+-			for (int32_t p = afBestPos_ - 72; p <= afBestPos_ + 72; p += 24)
+-				afFineSteps_.push_back(std::clamp<int32_t>(p, 0, 1023));
++			for (int32_t delta : { -30, 0, 30 })
++				afFineSteps_.push_back(std::clamp<int32_t>(afBestPos_ + delta, 140, 640));
+ 			afStepIdx_ = 0;
+ 			afBestScore_ = 0;
+ 			afPhase_ = AfPhase::FineScan;
+@@ -926,7 +947,7 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 			afMoveLens(afBestPos_);
+ 			afLockedScore_ = afBestScore_;
+ 			afLockedLuma_ = luma;
+-			afCooldown_ = 18;
++			afCooldown_ = 24;
+ 			afBlurCount_ = 0;
+ 			afPhase_ = AfPhase::Locked;
+ 			afState_ = controls::AfStateFocused;
+@@ -947,10 +968,10 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 							  ? (luma - afLockedLuma_)
+ 							  : (afLockedLuma_ - luma);
+ 			const bool sceneChanged =
+-				(afLockedScore_ > 0 && score * 100 < afLockedScore_ * 72) ||
+-				(lumaDiff > std::max<uint32_t>(18, afLockedLuma_ / 5));
++				(afLockedScore_ > 0 && score * 100 < afLockedScore_ * 60) ||
++				(lumaDiff > std::max<uint32_t>(26, afLockedLuma_ / 4));
+ 			if (sceneChanged) {
+-				if (++afBlurCount_ >= 6) {
++				if (++afBlurCount_ >= 10) {
+ 					afPhase_ = AfPhase::CoarseScan;
+ 					afState_ = controls::AfStateScanning;
+ 					afStepIdx_ = 0;
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index fb2a34fc..701f2c84 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -713,6 +713,17 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		if (winH < outSize_.height)
+ 			winH = outSize_.height;
+ 
++		/*
++		 * gta4lwifi: when outSize_ already covers >= 95% of the
++		 * aspect-matched window (e.g. 1600x1200 on 1632x1224), debayer
++		 * at outSize_ directly to avoid a full-frame NV12Scale pass at 1x.
++		 */
++		if (outSize_.width * 100 >= winW * 95 &&
++		    outSize_.height * 100 >= winH * 95) {
++			winW = outSize_.width;
++			winH = outSize_.height;
++		}
++
+ 		window_.width = winW;
+ 		window_.height = winH;
+ 		window_.x = ((inputCfg.size.width - window_.width) / 2) &
+@@ -727,7 +738,8 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		std::tie(outputConfig_.stride, rgbFrameSize) =
+ 			strideAndFrameSize(debayerFormat, window_.size());
+ 		rgbScratch_.resize(rgbFrameSize);
+-		nv12Scratch_.resize(window_.width * window_.height * 3 / 2);
++		nv12Scratch_.clear();
++		nv12Scratch_.shrink_to_fit();
+ 	} else {
+ 		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+ 			    ~(inputConfig_.patternSize.width - 1);
+@@ -1190,6 +1202,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		} else {
+ 			const unsigned int winW = window_.width;
+ 			const unsigned int winH = window_.height;
++			const size_t nv12Needed = static_cast<size_t>(winW) * winH * 3 / 2;
++			if (nv12Scratch_.size() < nv12Needed)
++				nv12Scratch_.resize(nv12Needed);
+ 			uint8_t *sY = nv12Scratch_.data();
+ 			uint8_t *sUV = sY + winW * winH;
+ 			libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
+@@ -1305,6 +1320,12 @@ void DebayerCpu::stop()
+ 
+ 	for (auto &thread : threads_)
+ 		thread->wait();
++
++	/* Release large scratch buffers immediately on close (3 GB RAM). */
++	rgbScratch_.clear();
++	rgbScratch_.shrink_to_fit();
++	nv12Scratch_.clear();
++	nv12Scratch_.shrink_to_fit();
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index b2a33630..ca54ab93 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -174,7 +174,7 @@ private:
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;
+-	static constexpr unsigned int kDefaultThreads = 2;
++	static constexpr unsigned int kDefaultThreads = 4;
+ 
+ 	unsigned int workPending_ LIBCAMERA_TSA_GUARDED_BY(workPendingMutex_);
+ 	Mutex workPendingMutex_;
