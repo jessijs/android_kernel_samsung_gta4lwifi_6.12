@@ -1,10 +1,10 @@
-# Kernel 6.12 SM-T500: onde parei (16/12/2026, Fase 10 em andamento)
+# Kernel 6.12 SM-T500: onde parei (18/12/2026, Fase 10 em andamento)
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
-Branch atual: `6.12-phase10` (último commit de código `1037faa`). Fases 1 a 9 concluídas e mergeadas na `main` (PRs #1 a #10).
-Kernel gravado no tablet: `C:\k612\phase10\boot_los24_612_p10c_v1.img` (SHA-256 `a2a524c2…733f7f`), no LineageOS 24. É a `p10b_v1` (CI `49681299759`) com 4 valores trocados no DTB.
-Se a `p10c_v1` der problema: `C:\k612\phase10\boot_los24_612_p10b_v1.img` (SHA-256 `0213f13a…d29e4b`).
-Para voltar à imagem anterior: `C:\k612\phase9\boot_los24_612_p9j_nmi.img` (SHA-256 `6A364960…8E0725`). Ela tem câmera, mas reinicia sozinha dormindo. A `C:\k612\phase8\boot_los24_612_p8f_v1.img` não tem câmera e ficou 11h34 sem reiniciar.
+Branch atual: `6.12-phase10` (último commit de código `9ed755f`). Fases 1 a 9 concluídas e mergeadas na `main` (PRs #1 a #10).
+ROM atual no tablet: **LineageOS 23.2 (Android 16)** com `vendor_board_ok.img` + patches in-place (`audio_hw_612` `ec9cdc3`, `audio_policy_configuration.xml`, `/vendor/build.prop` com `overlay=1 + UBWC + backpressure=0`, backups em `C:\k612\los232\rc_baks\`). Backup completo da OneUI 9 salvo em `C:\k612\backup_oneui612_1712\`.
+Kernel gravado no tablet: `C:\k612\los232\out\boot_los232_612_p10f_v1.img` (SHA-256 `06c7c2fa…8cd7`, CI `50220504789`).
+Imagem anterior boa: `C:\k612\los232\out\boot_los232_612_p10e_v1.img` (SHA-256 `c5fd33f0…8f39`, CI `50176431011`).
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
 ## Fase 10: onde parou 🟨
@@ -17,21 +17,29 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
   - 🟩 **Noite sem cabo (`p10c_v1`, LOS 24):** PASSOU (17/12, 11h00 sem reiniciar, 0 eventos novos no dropbox, +115 suspensões `296 → 411`, bateria `34% → 32%` em ~10 h fora do cabo).
   - ⬜ A porcentagem da bateria pulou de 49% para 31% num reinício, com o cabo ligado (estimativa refeita pela tensão do boot). Rever a regra de usar o valor salvo.
   - 🟩 **Temperatura da bateria parada em 26,2 °C (causa confirmada em 17/12):** teste de aquecimento de 14 min na LineageOS 23.2 (`p10c_v1`, tela no brilho máximo + 6 workers de CPU no cabo) elevou o SoC de `45,0 → 76,5 °C`, `pm6125_die` de `39,8 → 49,2 °C` e `chg_temp` de `34,7 → 39,9 °C`, enquanto `bat_therm_30k` (`0x2a`) ficou travado em `469,72–469,92 mV` (10,03 kΩ) e `bat_therm_100k` (`0x4a`) em `170,18–170,44 mV` (10,00 kΩ). Confirmado **resistor fixo de 10 kΩ** na bateria paralela deste tablet — driver ADC e tabela NTC stock estão corretos (mas **não** servem como proteção térmica neste aparelho específico).
-  - ⬜ Conferir se o USB para de cair com o tablet dormindo ligado ao PC (a mudança já está na `p10b_v1`, falta testar).
-  - ⬜ "Carregando" com corrente negativa na porta do PC.
-- ⬜ 10.2 áudio: chiado no primeiro som ao acordar; `va_macro` que falhou uma vez no boot (sem placa de som).
+  - 🟩 **USB sem cair com o tablet bloqueado (Etapa 4, `p10f_v1`, 18/12):** causa raiz achada ao vivo no `dmesg` — após reconexão a quente (hot-plug) o `dwc3` já estava com pull-up D+ ligado e o APSD do PMI632 lia `0x02` (`OCP`) em vez de `SDP`, soltando `pm_stay_awake()` e entrando em `s2idle`. Corrigido expondo `usb_udc_any_configured()` no UDC core (patch `0019`) e checando UDC enumerado no `pmi632_chg_lite.c` (patch `0004`), commit `9ed755f` (CI `50220504789`, `p10f_v1`). Validado no boot, após hot-plug (`PC port gone` → `PC port connected, staying awake`, `usb_type=[SDP]`, `500 mA`, `VBUS 4,97 V`) e em 35 s bloqueado (`suspend_ok=0`, 0 quedas de USB).
+  - 🟩 **"Carregando" com corrente negativa na porta do PC:** confirmado esperado na porta USB 2.0 (500 mA): o `pmi632_chg_lite.c` já inverte o sinal (`current_now > 0` carregando, `< 0` descarregando); com tela apagada a bateria sobe normalmente (`78% → 88%` no PC), e com tela acesa o consumo supera 500 mA.
+- 🟨 10.2 áudio (Etapa 5):
+  - 🟨 Chiado no primeiro som ao acordar: diagnóstico comparando `fs18xx.c` com o 4.19 (`fsm_core.c`) concluído (4 amps ligam em série no 6.12 vs paralelo no 4.19; `0x10dab` único no standby é `ASM_DATA_CMD_WRITE_V2` tratado em `pr_debug` no 4.19 e `dev_err` no 6.12; `va_macro` subindo normal). Falta só validar no ouvido pelos alto-falantes se o fix `ec9cdc3` já eliminou o chiado ao acordar.
+  - 🟩 **Espiral de XRUN no `AudioOut_D` (`MultiMedia1`, `15–18 kHz` / centenas de `0x10dab`) RESOLVIDA:** causa raiz era `start_threshold = 1 período` no `audio_hw_612.c` (`20 ms` sem margem → XRUN imediato → recuperação interna do `tinyalsa` fechando/reabrindo sessão APR em ~30 ms em loop). Corrigido com `start_threshold = period_size * 2` (commit `ec9cdc3`, CI `50185549774`): verificado ao vivo em 5.094 blocos (~102 s) com **`localSR = 48.001,3 Hz`**, **`Hal write jitter = +0,003 ms`**, **`0` underruns**, **`0` `0x10dab`** durante reprodução contínua (só 1 no `CMD_EOS` ao entrar em standby).
 - 🟨 10.3 ZRAM e cartão SD:
-  - 🟩 **ZRAM (`lz4`, 50% da RAM):** configurado e verificado na LineageOS 23.2 (`1315 MB` = 50% dos `2631 MB`, `/sys/block/zram0/comp_algorithm = [lz4]`, `page-cluster = 0`, `init.ramplus.rc` + `fstab.ramplus` editados in-place); `CONFIG_ZRAM_BACKEND_LZ4=y` e `CONFIG_ZRAM_DEF_COMP_LZ4=y` adicionados em `configs/gta4lwifi.fragment` (pendente commit/build).
-  - ⬜ Cartão SD (`sdhci@4784000`) e `fstab`.
+  - 🟩 **ZRAM (`lz4`, 50% da RAM, Etapa 1):** configurado e verificado na LineageOS 23.2 (`1315 MB` = 50% dos `2631 MB`, `/sys/block/zram0/comp_algorithm = [lz4]`, `page-cluster = 0`, `init.ramplus.rc` + `fstab.ramplus` editados in-place); `CONFIG_ZRAM_BACKEND_LZ4=y` e `CONFIG_ZRAM_DEF_COMP_LZ4=y` commitados (`1ea59b4`).
+  - 🟨 **Cartão SD (`sdhc_2` / `4784000.mmc`, Etapa 3):** nó `&sdhc_2` + L5/L22 + `gpio88` (`GPIO_ACTIVE_HIGH`) commitados (`8764faa`, `p10d_v1` CI `50168664488`). Detectado no boot (`mmcblk1: SA01G 942 MiB`), montado automaticamente pelo `vold` em `/storage/BE6A-236D` (`vfat`), leitura/escrita e uso confirmados. Falta só o teste de sono sem cabo (na `p10f_v1`) para marcar 🟩.
+- 🟨 **Etapa 8 — Fluidez/GPU (prioridade logo depois do SD):**
+  - 🟩 **Kernel `p10e_v1` (commit `5d58ed7`, CI `50176431011`, 0 warnings dtc):** adicionadas `cpu0_opp_table`/`cpu4_opp_table` com `interconnects` CPU→DDR (`RPM_ACTIVE_TAG`, copiando `ddr4-map` stock via `qcom-cpufreq-hw`, mantendo `1b8e300.pmu` como complemento) + piso ativo da GPU em `465 MHz` (faixa `465–950 MHz`, `suspended`/`0` em idle) + `opp-avg-kBps` e topo `7216000`. Validado: `dd bs=1M` a **`595 MB/s`** (`bs=64k` subiu `64–83 → 364 MB/s`), scroll no Configurações caiu para **`0,30%` jank / `p99 = 20 ms` / `+1` missed**.
+  - 🟩 **Pilha gráfica `/vendor/build.prop` (editado in-place, backup em `rc_baks\vendor_build.prop.orig`):** `ro.vendor.hwc.use_overlay_planes=1` (`Composition efficiency` até `87,1%` em 1–2 camadas, 0 erros de commit), **UBWC ativado** (`vendor.minigbm.avoid_ubwc=false`, `vendor.gralloc.disable_ubwc=0`, `vendor.display.disable_rotator_ubwc=0`, modifier `0x500000000000001` ativo no DPU/GPU sem glitches; `RE Completion` caiu `11,25 → 6,61 ms`) e `debug.sf.enable_gl_backpressure=0`. Nas animações: `Launcher3` caiu de `34,9% → 12,5%` jank (`0` Missed Vsync, gaveta de apps `46 ms → 17 ms`), `SystemUI` `44,6% → 24,3%` (`p50 34 → 16 ms`), `Settings` `deq>5ms` zerou (`9 → 0`). *(Turnip `skiavkthreaded` testado e revertido: reporta Vulkan `1.0.354`, abaixo de `1.1.0` exigido pelo Android 16 RenderEngine.)*
+  - ⬜ Falta só o teste de sono de 1 h+ sem cabo na `p10f_v1` para confirmar consumo `~0,2–0,5%/h` e marcar Etapa 8 🟩.
+- 🟨 **Etapa 9 — PIN/TrustZone (`qseecom`, depois da Etapa 8):** levantamento read-only concluído em 17/12 (sem alterações). Gatekeeper (`gatekeeper.mdfpp.so`) e Keymaster Samsung (`android.hardware.keymaster@4.0-service.samsung`, TA `skeymast`) usam `/dev/qseecom` (`libQSEEComAPI.so`), não `/dev/smcinvoke` (usado só por `ssgtzd`). `qseecomd` exige listeners RPMB (`librpmb.so`, `/dev/mmcblk0rpmb` já existe no 6.12), SSD, FS/SFS, GPFile, Time e OPS. O `qcom_qseecom` upstream do 6.12 é só in-kernel (`uefisecapp`), sem `/dev/qseecom` nem listeners; o port do 4.19 (`qseecom.c` ~9,9k linhas + headers ~1,2k) exige trocar ION→dma-buf/CMA, `msm_bus`→interconnect e `scm_call2`→`qcom_scm`/`qcom_tzmem`.
 - ⬜ 10.4 câmera: rotação e fotos invertidas, preview piscando, pouca luz, modo 2x2, foco da traseira, detecção da frontal (Hi-556 ou S5K5E9). Na `p10b_v1` a câmera foi detectada, mas nenhuma foto foi testada. O Joao ainda vai decidir o quanto fazer aqui.
 - ⬜ 10.5 KernelSU-Next e depois SELinux enforcing.
 - ⬜ 10.6 pacote portável (boot + dtbo + script com as mudanças do vendor), que sirva também no vendor da LineageOS 23.2. Fixar o commit do kernel base: hoje o CI sempre pega o mais novo do `android16-6.12`.
 
 ### Próximo passo, na ordem
-1. Noite sem cabo na `p10c_v1` (o registro já está ligado, `soak_p10c`). De manhã: `C:\k612\phase10\collect_soak.ps1 -Tag p10c -Hours 16`.
-2. Conferir: mesmo boot, nenhum `system_server_watchdog` novo no dropbox, suspensões subindo e o gasto de bateria.
-3. Compilar no CI com a correção do DTS e gravar a imagem do CI no lugar da `p10c_v1`.
-4. Se passar, seguir para o resto do 10.1 e depois 10.2 a 10.6.
+1. **Etapa 6 (10.4) — Câmera:** preview piscando, foco automático (VCM) da traseira, modo 2×2 e detecção da frontal (`Hi-556` vs `S5K5E9`).
+2. **Teste longo de sono sem cabo (na `p10f_v1`):** fecha de uma vez sono profundo do DDR (Etapa 8 🟩), sono com microSD (Etapa 3 🟩) e `pm_relax()` fora do cabo.
+3. **Etapa 5 (10.2) — Áudio:** confirmar nos alto-falantes se o `ec9cdc3` já eliminou o chiado ao acordar.
+4. **Etapa 9 — PIN/TrustZone (`qseecom`):** port do `/dev/qseecom` do 4.19 para `gatekeeper` + `keymaster` via TZ.
+5. **Etapa 7 (10.5–10.6):** KernelSU-Next, SELinux enforcing (por último), fixar commit base do ACK no CI e pacote portável final.
 
 Ferramentas em `C:\k612\phase10`: `flashtest.ps1` (grava e confere o boot), `stress_run.ps1 -Tag <tag> -Cycles 300` (teste acelerado de sono), `start_soak.sh` e `collect_soak.ps1` (teste longo).
 
