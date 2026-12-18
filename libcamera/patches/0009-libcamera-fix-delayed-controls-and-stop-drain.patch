@@ -1,61 +1,63 @@
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index 7fea763..62e7397 100644
+index 7fea763..dce94f8 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
-@@ -430,6 +430,27 @@ void CameraDevice::flush()
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <fstream>
++#include <time.h>
+ #include <set>
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -440,13 +441,18 @@ void CameraDevice::stop()
  
  	camera_->stop();
  
-+	for (CameraStream &stream : streams_)
-+		stream.flush();
-+
-+	{
-+		MutexLocker descriptorsLock(descriptorsMutex_);
-+		if (!descriptors_.empty()) {
-+			std::queue<std::unique_ptr<Camera3RequestDescriptor>> tmp;
-+			while (!descriptors_.empty()) {
-+				auto d = std::move(descriptors_.front());
-+				descriptors_.pop();
-+				if (d->isPending()) {
-+					abortRequest(d.get());
-+					d->complete_ = true;
-+				}
-+				tmp.push(std::move(d));
-+			}
-+			descriptors_ = std::move(tmp);
-+			sendCaptureResults();
-+		}
-+	}
-+
- 	MutexLocker stateLock(stateMutex_);
- 	state_ = State::Stopped;
- }
-@@ -440,8 +461,25 @@ void CameraDevice::stop()
- 
- 	camera_->stop();
- 
-+	for (CameraStream &stream : streams_)
-+		stream.flush();
++	/*
++	 * gta4lwifi: destroy streams (joining every PostProcessorWorker thread)
++	 * BEFORE clearing descriptors_, so a worker completing a frame cannot
++	 * lock a destroyed descriptor->streamsProcessMutex_.
++	 */
++	streams_.clear();
 +
  	{
  		MutexLocker descriptorsLock(descriptorsMutex_);
-+		if (!descriptors_.empty()) {
-+			std::queue<std::unique_ptr<Camera3RequestDescriptor>> tmp;
-+			while (!descriptors_.empty()) {
-+				auto d = std::move(descriptors_.front());
-+				descriptors_.pop();
-+				if (d->isPending()) {
-+					abortRequest(d.get());
-+					d->complete_ = true;
-+				}
-+				tmp.push(std::move(d));
-+			}
-+			descriptors_ = std::move(tmp);
-+			sendCaptureResults();
-+		}
  		descriptors_ = {};
  	}
  
+-	streams_.clear();
+-
+ 	state_ = State::Stopped;
+ }
+ 
+@@ -1231,6 +1237,12 @@ void CameraDevice::requestComplete(Request *request)
+ 	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
+ 								 .get(controls::SensorTimestamp)
+ 								 .value_or(0));
++	if (!sensorTimestamp) {
++		/* gta4lwifi: Android Camera3 rejects shutter timestamp 0 and hangs 5 s. */
++		struct timespec ts;
++		clock_gettime(CLOCK_BOOTTIME, &ts);
++		sensorTimestamp = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
++	}
+ 	notifyShutter(descriptor->frameNumber_, sensorTimestamp);
+ 
+ 	LOG(HAL, Debug) << "Request " << request->cookie() << " completed with "
+@@ -1610,7 +1622,12 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 				 rolling_shutter_skew);
+ 
+ 	/* Add metadata tags reported by libcamera. */
+-	const int64_t timestamp = metadata.get(controls::SensorTimestamp).value_or(0);
++	int64_t timestamp = metadata.get(controls::SensorTimestamp).value_or(0);
++	if (!timestamp) {
++		struct timespec ts;
++		clock_gettime(CLOCK_BOOTTIME, &ts);
++		timestamp = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++	}
+ 	resultMetadata->addEntry(ANDROID_SENSOR_TIMESTAMP, timestamp);
+ 
+ 	const auto &pipelineDepth = metadata.get(controls::draft::PipelineDepth);
 diff --git a/src/libcamera/delayed_controls.cpp b/src/libcamera/delayed_controls.cpp
 index 5b3ced4..92119cc 100644
 --- a/src/libcamera/delayed_controls.cpp
@@ -96,10 +98,31 @@ index 5b3ced4..92119cc 100644
  		LOG(DelayedControls, Debug)
  			<< "Reading " << id->name()
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
-index 2f7f4c8..97176fe 100644
+index 2f7f4c8..6ee6823 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
 +++ b/src/libcamera/pipeline/simple/simple.cpp
-@@ -985,6 +985,15 @@ void SimpleCameraData::clearIncompleteRequests()
+@@ -911,13 +911,14 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		if (conversionQueue_.empty())
+ 			return;
+ 
++		/*
++		 * gta4lwifi: cancel failed/cancelled conversion requests rather
++		 * than completing them with RequestComplete and SensorTimestamp=0,
++		 * which leaves Android Camera3 InflightRequests wedged for 5 s.
++		 */
+ 		const RequestOutputs &outputs = conversionQueue_.front();
+-		for (auto &[stream, buf] : outputs.outputs)
+-			pipe->completeBuffer(outputs.request, buf);
+-		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
+-		if (info)
+-			info->metadataRequired = false;
+-		tryCompleteRequest(outputs.request);
++		frameInfo_.destroy(outputs.request->sequence());
++		pipe->cancelRequest(outputs.request);
+ 		conversionQueue_.pop();
+ 
+ 		return;
+@@ -985,6 +986,15 @@ void SimpleCameraData::clearIncompleteRequests()
  		pipe()->cancelRequest(conversionQueue_.front().request);
  		conversionQueue_.pop();
  	}
