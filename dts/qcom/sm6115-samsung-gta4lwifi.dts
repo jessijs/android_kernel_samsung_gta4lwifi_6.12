@@ -474,19 +474,14 @@
 			};
 
 			/*
-			 * Rear camera autofocus VCM: Giantec GT9768 (DW9768
-			 * compatible), CCI master 0, 7-bit 0x0c, CAM_VAF0
-			 * 2.8 V on gpio25. Stock CamX (lce_s5k4h7.bin):
-			 * reg 0x06=0x61 (AAC4, presc 1), reg 0x07=0x39.
+			 * Rear camera autofocus VCM: 2-byte direct DAC
+			 * (DW9714-compatible), CCI master 0, 7-bit 0x0c,
+			 * CAM_VAF0 2.8 V on gpio25 (chained on cam_vio).
 			 */
 			cam_rear_vcm: lens@c {
-				compatible = "dongwoon,dw9768";
+				compatible = "dongwoon,dw9714";
 				reg = <0x0c>;
-				vin-supply = <&cam_vio>;
-				vdd-supply = <&cam_vaf>;
-				dongwoon,aac-mode = <3>;
-				dongwoon,clock-presc = <1>;
-				dongwoon,aac-timing = <0x39>;
+				vcc-supply = <&cam_vaf>;
 			};
 
 			/*
