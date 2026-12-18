@@ -1,0 +1,62 @@
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 18 Dec 2026 00:50:00 -0300
+Subject: [PATCH] usb: gadget: udc: expose usb_udc_any_configured()
+
+Expose a small lock-safe helper that reports whether any registered USB
+gadget controller is currently in USB_STATE_CONFIGURED (enumerated by a
+USB host). Charger drivers on boards whose APSD can misclassify a PC port
+after hot-plug (when D+ is already pulled up) can use it to confirm an
+active host connection and keep the device awake while avoiding wall
+charger current overrides.
+---
+ drivers/usb/gadget/udc/core.c | 17 +++++++++++++++++
+ include/linux/usb/gadget.h    |  6 ++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/drivers/usb/gadget/udc/core.c b/drivers/usb/gadget/udc/core.c
+index 1111111..2222222 100644
+--- a/drivers/usb/gadget/udc/core.c
++++ b/drivers/usb/gadget/udc/core.c
+@@ -1149,6 +1149,23 @@ void usb_gadget_set_state(struct usb_gadget *gadget,
+ 	trace_usb_gadget_set_state(gadget, 0);
+ }
+ EXPORT_SYMBOL_GPL(usb_gadget_set_state);
++
++bool usb_udc_any_configured(void)
++{
++	struct usb_udc *udc;
++	bool configured = false;
++
++	mutex_lock(&udc_lock);
++	list_for_each_entry(udc, &udc_list, list) {
++		if (udc->gadget && udc->gadget->state == USB_STATE_CONFIGURED) {
++			configured = true;
++			break;
++		}
++	}
++	mutex_unlock(&udc_lock);
++	return configured;
++}
++EXPORT_SYMBOL_GPL(usb_udc_any_configured);
+ 
+ /* ------------------------------------------------------------------------- */
+ 
+diff --git a/include/linux/usb/gadget.h b/include/linux/usb/gadget.h
+index 1111111..2222222 100644
+--- a/include/linux/usb/gadget.h
++++ b/include/linux/usb/gadget.h
+@@ -957,6 +957,12 @@ extern void usb_gadget_set_state(struct usb_gadget *gadget,
+ extern void usb_gadget_set_state(struct usb_gadget *gadget,
+ 		enum usb_device_state state);
+ 
++#if IS_ENABLED(CONFIG_USB_GADGET)
++extern bool usb_udc_any_configured(void);
++#else
++static inline bool usb_udc_any_configured(void) { return false; }
++#endif
++
+ /*-------------------------------------------------------------------------*/
+ 
+ /* utility to tell udc core that the bus reset occurs */
+-- 
+2.53.0

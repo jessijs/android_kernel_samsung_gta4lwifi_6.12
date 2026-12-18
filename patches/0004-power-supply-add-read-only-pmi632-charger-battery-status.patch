@@ -31,8 +31,8 @@ call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 877 +++++++++++++++++++++++++
- 3 files changed, 871 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 887 +++++++++++++++++++++++++
+ 3 files changed, 881 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -74,7 +74,7 @@ new file mode 100644
 index 0000000..8b2d020
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,887 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -117,6 +117,7 @@ index 0000000..8b2d020
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
 +#include <linux/unaligned.h>
++#include <linux/usb/gadget.h>
 +#include <linux/workqueue.h>
 +
 +#define CHGR_BASE			0x1000
@@ -593,6 +594,8 @@ index 0000000..8b2d020
 +			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
 +		else if (stat & CDP_CHARGER_BIT)
 +			val->intval = POWER_SUPPLY_USB_TYPE_CDP;
++		else if (usb_udc_any_configured())
++			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
 +		else if (stat & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT | FLOAT_CHARGER_BIT))
 +			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
 +		else if (stat & OCP_CHARGER_BIT)
@@ -752,10 +755,15 @@ index 0000000..8b2d020
 +	bool dcp = false, pc = false;
 +	int rc;
 +
-+	if (online && !pmi632_read(chg, APSD_RESULT_STATUS, &apsd)) {
-+		dcp = !(apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) &&
-+		      (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
-+		pc = apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT);
++	if (online) {
++		bool udc_host = usb_udc_any_configured();
++
++		if (!pmi632_read(chg, APSD_RESULT_STATUS, &apsd)) {
++			pc = (apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) || udc_host;
++			dcp = !pc && (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
++		} else {
++			pc = udc_host;
++		}
 +	}
 +
 +	/*
@@ -769,6 +777,8 @@ index 0000000..8b2d020
 +		else
 +			pm_relax(chg->dev);
 +		chg->pc_awake = pc;
++		if (chg->usb_psy)
++			power_supply_changed(chg->usb_psy);
 +		dev_info(chg->dev, "PC port %s\n",
 +			 pc ? "connected, staying awake" : "gone");
 +	}
