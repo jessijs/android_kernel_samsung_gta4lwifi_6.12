@@ -99,10 +99,10 @@ index 56ac1efe..1d8d8c07 100644
  	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
  	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
 diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
-index ecd32355..0efcfef1 100644
+index ecd32355..9f923b8f 100644
 --- a/src/android/camera_device.cpp
 +++ b/src/android/camera_device.cpp
-@@ -8,6 +8,7 @@
+@@ -8,9 +8,11 @@
  #include "camera_device.h"
  
  #include <algorithm>
@@ -110,7 +110,11 @@ index ecd32355..0efcfef1 100644
  #include <fstream>
  #include <time.h>
  #include <set>
-@@ -911,6 +912,49 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
++#include <span>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ #include <vector>
+@@ -911,6 +913,49 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
  		controls.set(controls::ExposureValue, evSteps / 3.0f);
  	}
  
@@ -147,7 +151,7 @@ index ecd32355..0efcfef1 100644
 +					      static_cast<unsigned int>(d[3] - d[1]));
 +				std::array<Rectangle, 1> wins = { roi };
 +				controls.set(controls::AfWindows,
-+					     Span<const Rectangle>(wins));
++					     std::span<const Rectangle>(wins));
 +			}
 +		}
 +
@@ -160,7 +164,7 @@ index ecd32355..0efcfef1 100644
  	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
  		const uint8_t *data = entry.data.u8;
  		controls.set(controls::draft::FaceDetectMode, data[0]);
-@@ -1548,7 +1592,7 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1548,7 +1593,7 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	 * Total bytes for JPEG metadata: 82
  	 */
  	std::unique_ptr<CameraMetadata> resultMetadata =
@@ -169,7 +173,7 @@ index ecd32355..0efcfef1 100644
  	if (!resultMetadata->isValid()) {
  		LOG(HAL, Error) << "Failed to allocate result metadata";
  		return nullptr;
-@@ -1596,15 +1640,49 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+@@ -1596,15 +1641,49 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
  	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
  	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
  
@@ -226,7 +230,7 @@ index ecd32355..0efcfef1 100644
  	resultMetadata->addEntry(ANDROID_CONTROL_AWB_MODE, value);
  
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
-index 6ee6823b..167bd81f 100644
+index 6ee6823b..075cf41f 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
 +++ b/src/libcamera/pipeline/simple/simple.cpp
 @@ -7,6 +7,8 @@
@@ -238,7 +242,15 @@ index 6ee6823b..167bd81f 100644
  #include <iterator>
  #include <list>
  #include <map>
-@@ -22,6 +24,7 @@
+@@ -14,6 +16,7 @@
+ #include <optional>
+ #include <queue>
+ #include <set>
++#include <span>
+ #include <stdint.h>
+ #include <string.h>
+ #include <string>
+@@ -22,6 +25,7 @@
  #include <vector>
  
  #include <linux/media-bus-format.h>
@@ -246,7 +258,7 @@ index 6ee6823b..167bd81f 100644
  
  #include <libcamera/base/log.h>
  
-@@ -34,6 +37,7 @@
+@@ -34,6 +38,7 @@
  #include <libcamera/stream.h>
  
  #include "libcamera/internal/camera.h"
@@ -254,7 +266,7 @@ index 6ee6823b..167bd81f 100644
  #include "libcamera/internal/camera_manager.h"
  #include "libcamera/internal/camera_sensor.h"
  #include "libcamera/internal/camera_sensor_properties.h"
-@@ -364,6 +368,29 @@ public:
+@@ -364,6 +369,29 @@ public:
  
  	Rectangle scalerCrop_;
  
@@ -284,7 +296,7 @@ index 6ee6823b..167bd81f 100644
  private:
  	void tryPipeline(unsigned int code, const Size &size);
  	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
-@@ -682,9 +709,260 @@ int SimpleCameraData::init()
+@@ -682,9 +710,266 @@ int SimpleCameraData::init()
  		break;
  	}
  
@@ -309,14 +321,20 @@ index 6ee6823b..167bd81f 100644
 +	}
 +
 +	if (sensor_->focusLens()) {
++		static const std::array<ControlValue, 3> kAfModes = {
++			ControlValue(controls::AfModeManual),
++			ControlValue(controls::AfModeAuto),
++			ControlValue(controls::AfModeContinuous),
++		};
++		static const std::array<ControlValue, 2> kAfTriggers = {
++			ControlValue(controls::AfTriggerStart),
++			ControlValue(controls::AfTriggerCancel),
++		};
 +		ctrls[&controls::AfMode] = ControlInfo(
-+			{ ControlValue(controls::AfModeManual),
-+			  ControlValue(controls::AfModeAuto),
-+			  ControlValue(controls::AfModeContinuous) },
++			std::span<const ControlValue>(kAfModes),
 +			ControlValue(controls::AfModeContinuous));
 +		ctrls[&controls::AfTrigger] = ControlInfo(
-+			{ ControlValue(controls::AfTriggerStart),
-+			  ControlValue(controls::AfTriggerCancel) },
++			std::span<const ControlValue>(kAfTriggers),
 +			ControlValue(controls::AfTriggerCancel));
 +		ctrls[&controls::LensPosition] = ControlInfo(0.0f, 10.0f, 0.0f);
 +	}
@@ -545,7 +563,7 @@ index 6ee6823b..167bd81f 100644
  /*
   * Generate a list of supported pipeline configurations for a sensor media bus
   * code and size.
-@@ -1036,6 +1314,7 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+@@ -1036,6 +1321,7 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
  
  	/* Complete the buffer and the request. */
  	Request *request = buffer->request();
@@ -553,7 +571,7 @@ index 6ee6823b..167bd81f 100644
  	if (pipe->completeBuffer(request, buffer))
  		tryCompleteRequest(request);
  }
-@@ -1069,8 +1348,26 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+@@ -1069,8 +1355,26 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
  	 * Both problems should be fixed.
  	 */
  	if (!frameStartEmitter_) {
@@ -582,7 +600,7 @@ index 6ee6823b..167bd81f 100644
  	}
  }
  
-@@ -1663,7 +1960,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+@@ -1663,7 +1967,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
  	} else {
  		ipa::softisp::IPAConfigInfo configInfo;
  		configInfo.sensorControls = data->sensor_->controls();
@@ -594,7 +612,7 @@ index 6ee6823b..167bd81f 100644
  	}
  }
  
-@@ -1758,6 +2058,8 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+@@ -1758,6 +2065,8 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
  				video->queueBuffer(buffer.get());
  	}
  
@@ -603,7 +621,7 @@ index 6ee6823b..167bd81f 100644
  	return 0;
  }
  
-@@ -1767,6 +2069,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+@@ -1767,6 +2076,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
  	V4L2VideoDevice *video = data->video_;
  	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
  
@@ -612,7 +630,7 @@ index 6ee6823b..167bd81f 100644
  	if (frameStartEmitter) {
  		frameStartEmitter->setFrameStartEnabled(false);
  		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
-@@ -1816,6 +2120,8 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+@@ -1816,6 +2127,8 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
  		}
  	}
  
