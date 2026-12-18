@@ -267,8 +267,9 @@ CONFIG_I2C_QCOM_CCI=y
 # Phase 9.2: /dev/i2c-* for bus scans, and the S5K chip ID probe (patch 0014)
 CONFIG_I2C_CHARDEV=y
 CONFIG_VIDEO_S5K_IDENT=y
-# Phase 9.3: rear camera sensor driver (patch 0014)
+# Phase 9.3: rear camera sensor driver (patch 0014) + Phase 10 VCM autofocus (GT9768)
 CONFIG_VIDEO_S5K4H7=y
+CONFIG_VIDEO_DW9768=y
 # Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
 CONFIG_VIDEO_HI556=y
 # Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not

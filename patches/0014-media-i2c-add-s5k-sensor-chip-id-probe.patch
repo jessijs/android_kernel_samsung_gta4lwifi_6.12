@@ -354,7 +354,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 --- a/drivers/media/i2c/s5k4h7.c	1969-12-31 21:00:00.000000000 -0300
 +++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 12:09:22.842389271 -0300
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,671 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Samsung S5K4H7 8 MP RAW camera sensor (Galaxy Tab A7 SM-T500 rear camera).
@@ -769,6 +769,25 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	return 0;
 +}
 +
++static int s5k4h7_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP:
++		sel->r.top = 0;
++		sel->r.left = 0;
++		sel->r.width = 3264;
++		sel->r.height = 2448;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
 +static int s5k4h7_init_state(struct v4l2_subdev *sd,
 +			     struct v4l2_subdev_state *state)
 +{
@@ -785,6 +804,7 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	.enum_frame_size = s5k4h7_enum_frame_size,
 +	.get_fmt = s5k4h7_get_fmt,
 +	.set_fmt = s5k4h7_set_fmt,
++	.get_selection = s5k4h7_get_selection,
 +};
 +
 +static const struct v4l2_subdev_ops s5k4h7_subdev_ops = {

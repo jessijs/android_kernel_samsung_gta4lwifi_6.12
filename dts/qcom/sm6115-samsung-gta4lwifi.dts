@@ -79,6 +79,19 @@
 	};
 
 	/*
+	 * Rear camera VCM autofocus rail (stock "CAM_VAF0", gpio25, 2.8 V).
+	 */
+	cam_vaf: regulator-cam-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vaf";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&cam_vio>;
+	};
+
+	/*
 	 * Front camera module enable (stock "CAM_PWDN2", gpio66): with it high the
 	 * Hi-556 and its EEPROM answer. Chained after vio, vana and vdig, so one
 	 * supply powers the whole front module in the stock order.
@@ -447,6 +460,7 @@
 				vio-supply = <&cam_vio>;
 				vana-supply = <&cam_vana>;
 				vdig-supply = <&cam_vdig>;
+				lens-focus = <&cam_rear_vcm>;
 				orientation = <1>;	/* back */
 				rotation = <270>;
 
@@ -457,6 +471,22 @@
 						remote-endpoint = <&camss_csiphy1_ep>;
 					};
 				};
+			};
+
+			/*
+			 * Rear camera autofocus VCM: Giantec GT9768 (DW9768
+			 * compatible), CCI master 0, 7-bit 0x0c, CAM_VAF0
+			 * 2.8 V on gpio25. Stock CamX (lce_s5k4h7.bin):
+			 * reg 0x06=0x61 (AAC4, presc 1), reg 0x07=0x39.
+			 */
+			cam_rear_vcm: lens@c {
+				compatible = "dongwoon,dw9768";
+				reg = <0x0c>;
+				vin-supply = <&cam_vio>;
+				vdd-supply = <&cam_vaf>;
+				dongwoon,aac-mode = <3>;
+				dongwoon,clock-presc = <1>;
+				dongwoon,aac-timing = <0x39>;
 			};
 
 			/*
