@@ -31,4 +31,14 @@ algorithms:
                 -0.06, -0.20,  1.26 ]
   - Adjust:
   - Agc:
+      AeConstraintMode:
+        Normal:
+          lower:
+            qLo: 0.98
+            qHi: 1.0
+            yTarget: 0.15
+      AeExposureMode:
+        Normal:
+          exposureTime: [ 100, 10000, 33000, 66000 ]
+          gain:         [ 1.0,   1.0,   4.0,  16.0 ]
 ...
