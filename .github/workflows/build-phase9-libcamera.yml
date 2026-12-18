@@ -144,6 +144,7 @@ jobs:
           mkdir -p dist
           cp $TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so stage$PREFIX/lib/ 2>/dev/null || true
           mkdir -p stage$PREFIX/etc/libcamera && cp libcamera/camera_hal.yaml stage$PREFIX/etc/libcamera/
+          mkdir -p stage$PREFIX/share/libcamera/ipa/softisp && cp libcamera/uncalibrated.yaml stage$PREFIX/share/libcamera/ipa/softisp/
           find stage -type f | sort | head -100
           tar -C stage -czf dist/libcamera-android.tar.gz . 2>/dev/null || true
           find stage -name '*.so*' -type f -exec $TC/bin/llvm-readelf -d {} \; 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' | sort | uniq -c | head -40

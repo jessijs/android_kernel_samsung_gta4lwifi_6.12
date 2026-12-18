@@ -1,0 +1,117 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 7fea763..62e7397 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -430,6 +430,27 @@ void CameraDevice::flush()
+ 
+ 	camera_->stop();
+ 
++	for (CameraStream &stream : streams_)
++		stream.flush();
++
++	{
++		MutexLocker descriptorsLock(descriptorsMutex_);
++		if (!descriptors_.empty()) {
++			std::queue<std::unique_ptr<Camera3RequestDescriptor>> tmp;
++			while (!descriptors_.empty()) {
++				auto d = std::move(descriptors_.front());
++				descriptors_.pop();
++				if (d->isPending()) {
++					abortRequest(d.get());
++					d->complete_ = true;
++				}
++				tmp.push(std::move(d));
++			}
++			descriptors_ = std::move(tmp);
++			sendCaptureResults();
++		}
++	}
++
+ 	MutexLocker stateLock(stateMutex_);
+ 	state_ = State::Stopped;
+ }
+@@ -440,8 +461,25 @@ void CameraDevice::stop()
+ 
+ 	camera_->stop();
+ 
++	for (CameraStream &stream : streams_)
++		stream.flush();
++
+ 	{
+ 		MutexLocker descriptorsLock(descriptorsMutex_);
++		if (!descriptors_.empty()) {
++			std::queue<std::unique_ptr<Camera3RequestDescriptor>> tmp;
++			while (!descriptors_.empty()) {
++				auto d = std::move(descriptors_.front());
++				descriptors_.pop();
++				if (d->isPending()) {
++					abortRequest(d.get());
++					d->complete_ = true;
++				}
++				tmp.push(std::move(d));
++			}
++			descriptors_ = std::move(tmp);
++			sendCaptureResults();
++		}
+ 		descriptors_ = {};
+ 	}
+ 
+diff --git a/src/libcamera/delayed_controls.cpp b/src/libcamera/delayed_controls.cpp
+index 5b3ced4..92119cc 100644
+--- a/src/libcamera/delayed_controls.cpp
++++ b/src/libcamera/delayed_controls.cpp
+@@ -202,14 +202,32 @@ bool DelayedControls::push(const ControlList &controls)
+  */
+ ControlList DelayedControls::get(uint32_t sequence)
+ {
+-	unsigned int index = std::max<int>(0, sequence - maxDelay_);
++	int signedIdx = static_cast<int>(sequence) - static_cast<int>(maxDelay_);
++	unsigned int index = std::max<int>(0, signedIdx);
++
++	/*
++	 * gta4lwifi: without a V4L2 frame-start event (qcom-camss), dropped
++	 * frames or camera switches can push sequence past queueCount_, reading
++	 * an empty ControlTypeNone slot and aborting agc::extractControls().
++	 * Clamp index into the valid pushed window [queueCount_-listSize, queueCount_-1].
++	 */
++	if (queueCount_ > 0) {
++		if (index >= queueCount_)
++			index = queueCount_ - 1;
++		else if (queueCount_ > static_cast<uint32_t>(listSize) &&
++			 index < queueCount_ - static_cast<uint32_t>(listSize))
++			index = queueCount_ - static_cast<uint32_t>(listSize);
++	}
+ 
+ 	ControlList out(device_->controls());
+ 	for (const auto &ctrl : values_) {
+ 		const ControlId *id = ctrl.first;
+ 		const Info &info = ctrl.second[index];
++		const Info &valid = (info.isNone() && queueCount_ > 0)
++					    ? ctrl.second[queueCount_ - 1]
++					    : info;
+ 
+-		out.set(id->id(), info);
++		out.set(id->id(), valid);
+ 
+ 		LOG(DelayedControls, Debug)
+ 			<< "Reading " << id->name()
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 2f7f4c8..97176fe 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -985,6 +985,15 @@ void SimpleCameraData::clearIncompleteRequests()
+ 		pipe()->cancelRequest(conversionQueue_.front().request);
+ 		conversionQueue_.pop();
+ 	}
++
++	/*
++	 * gta4lwifi: requests already popped from conversionQueue_ into swIsp_
++	 * when swIsp_->stop() ran are still pending in queuedRequests_. Cancel
++	 * them too so completeRequest() drains every request back to Android
++	 * instead of hitting the 5s waitUntilDrained timeout on close/rotate.
++	 */
++	while (!queuedRequests_.empty())
++		pipe()->cancelRequest(queuedRequests_.front());
+ }
+ 
+ void SimpleCameraData::tryCompleteRequest(Request *request)

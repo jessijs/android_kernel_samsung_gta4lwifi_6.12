@@ -1,0 +1,121 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 62e7397..5d47d1f 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -682,6 +682,51 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		streamConfigs.push_back(std::move(streamConfig));
+ 	}
+ 
++	/*
++	 * gta4lwifi: the software ISP produces a single processed NV12 stream.
++	 * When Android requests multiple non-JPEG NV12 streams of different
++	 * sizes (e.g. Video mode: Preview + Video Recorder), keep the largest
++	 * as Direct and map the remaining ones via PostProcessorYuv.
++	 */
++	if (streamConfigs.size() > 1) {
++		size_t largest = 0;
++		uint64_t largestArea = 0;
++		for (size_t i = 0; i < streamConfigs.size(); ++i) {
++			if (streamConfigs[i].config.pixelFormat != formats::NV12)
++				continue;
++			uint64_t area = static_cast<uint64_t>(streamConfigs[i].config.size.width) *
++					streamConfigs[i].config.size.height;
++			if (area > largestArea) {
++				largestArea = area;
++				largest = i;
++			}
++		}
++
++		if (largestArea > 0) {
++			for (size_t i = 0; i < streamConfigs.size(); ) {
++				if (i == largest ||
++				    streamConfigs[i].config.pixelFormat != formats::NV12) {
++					++i;
++					continue;
++				}
++				streamConfigs[largest].streams[0].stream->usage |=
++					GRALLOC_USAGE_SW_READ_OFTEN;
++				for (auto &s : streamConfigs[i].streams) {
++					s.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++					streamConfigs[largest].streams.push_back(
++						{ s.stream, CameraStream::Type::Mapped });
++				}
++				LOG(HAL, Info)
++					<< "Android NV12 stream " << streamConfigs[i].config.size
++					<< " mapped to " << streamConfigs[largest].config.size
++					<< " (single processed stream)";
++				streamConfigs.erase(streamConfigs.begin() + i);
++				if (i < largest)
++					--largest;
++			}
++		}
++	}
++
+ 	/* Now handle the MJPEG streams, adding a new stream if required. */
+ 	if (jpegStream) {
+ 		CameraStream::Type type;
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index c998807..5120fb8 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -32,12 +32,11 @@ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
+ 		return -EINVAL;
+ 	}
+ 
+-	if (inCfg.size < outCfg.size) {
+-		LOG(YUV, Error) << "Up-scaling is not supported"
+-				<< " (from " << inCfg.size
+-				<< " to " << outCfg.size << ")";
+-		return -EINVAL;
+-	}
++	/*
++	 * gta4lwifi: libyuv::NV12Scale supports both downscaling and upscaling
++	 * (needed for cross-aspect-ratio Video+Preview pairs like 1920x1080 and
++	 * 1600x1200 on a single-stream software ISP).
++	 */
+ 
+ 	if (inCfg.pixelFormat != formats::NV12) {
+ 		LOG(YUV, Error) << "Unsupported format " << inCfg.pixelFormat
+@@ -66,15 +65,38 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 		return;
+ 	}
+ 
++	/*
++	 * gta4lwifi: Android gralloc (minigbm msm) aligns NV12 strides and
++	 * scanlines. Derive source stride from plane 1 offset and use the real
++	 * destination stride from CameraBuffer.
++	 */
++	unsigned int srcStride = sourceStride_[0];
++	if (source.planes().size() >= 2) {
++		const unsigned int uvOff = source.planes()[1].offset -
++					   source.planes()[0].offset;
++		for (unsigned int align = 1; align <= 1024; align <<= 1) {
++			unsigned int s = (sourceSize_.width + align - 1) & ~(align - 1);
++			if (s && uvOff % s == 0 && uvOff / s >= sourceSize_.height &&
++			    uvOff / s < sourceSize_.height + 64) {
++				srcStride = s;
++				break;
++			}
++		}
++	}
++	const unsigned int dstStrideY = destination->stride(0) ? destination->stride(0)
++							       : destinationStride_[0];
++	const unsigned int dstStrideUV = destination->stride(1) ? destination->stride(1)
++								: destinationStride_[1];
++
+ 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+-				    sourceStride_[0],
++				    srcStride,
+ 				    sourceMapped.planes()[1].data(),
+-				    sourceStride_[1],
++				    srcStride,
+ 				    sourceSize_.width, sourceSize_.height,
+ 				    destination->plane(0).data(),
+-				    destinationStride_[0],
++				    dstStrideY,
+ 				    destination->plane(1).data(),
+-				    destinationStride_[1],
++				    dstStrideUV,
+ 				    destinationSize_.width,
+ 				    destinationSize_.height,
+ 				    libyuv::FilterMode::kFilterBilinear);
