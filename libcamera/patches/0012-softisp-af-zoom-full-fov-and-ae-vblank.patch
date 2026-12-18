@@ -1,0 +1,931 @@
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index b6491063..a91500b0 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -14,6 +14,7 @@
+ #include <stdint.h>
+ #include <string>
+ #include <tuple>
++#include <utility>
+ #include <vector>
+ 
+ #include <libcamera/base/class.h>
+@@ -83,6 +84,10 @@ public:
+ 
+ 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output);
+ 
++	void setDigitalZoom(float zoom);
++	void setAfRoi(float cx, float cy);
++	std::pair<uint64_t, uint32_t> lastFocusStats() const;
++
+ 	Signal<FrameBuffer *> inputBufferReady;
+ 	Signal<FrameBuffer *> outputBufferReady;
+ 	Signal<uint32_t, uint32_t> ispStatsReady;
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 9ae9633f..26e10ffb 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -970,6 +970,16 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	std::vector<uint8_t> availableAfModes = {
+ 		ANDROID_CONTROL_AF_MODE_OFF,
+ 	};
++	hasAf_ = controlsInfo.find(&controls::AfMode) != controlsInfo.end();
++	if (hasAf_) {
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
++		availableRequestKeys_.insert(ANDROID_CONTROL_AF_REGIONS);
++		availableRequestKeys_.insert(ANDROID_LENS_FOCUS_DISTANCE);
++		availableResultKeys_.insert(ANDROID_CONTROL_AF_REGIONS);
++		availableResultKeys_.insert(ANDROID_LENS_FOCUS_DISTANCE);
++	}
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
+ 				  availableAfModes);
+ 
+@@ -1002,7 +1012,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 				  availableAwbModes);
+ 
+ 	std::vector<int32_t> availableMaxRegions = {
+-		0, 0, 0,
++		0, 0, hasAf_ ? 1 : 0,
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_MAX_REGIONS,
+ 				  availableMaxRegions);
+@@ -1285,11 +1295,11 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+ 				  opticalStabilizations);
+ 
+-	float hypeFocalDistance = 0;
++	float hypeFocalDistance = hasAf_ ? 0.5f : 0.0f;
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
+ 				  hypeFocalDistance);
+ 
+-	float minFocusDistance = 0;
++	float minFocusDistance = hasAf_ ? 10.0f : 0.0f;
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+ 				  minFocusDistance);
+ 
+@@ -1581,7 +1591,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+ 				  aeAntibandingMode);
+ 
+-	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
++	uint8_t afMode = hasAf_ ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
++				: ANDROID_CONTROL_AF_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
+ 
+ 	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+@@ -1655,5 +1666,10 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateVideo() const
+ 	previewTemplate->updateEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 				     entry.data.i32 + 2, 2);
+ 
++	if (hasAf_) {
++		uint8_t afMode = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
++		previewTemplate->updateEntry(ANDROID_CONTROL_AF_MODE, afMode);
++	}
++
+ 	return previewTemplate;
+ }
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index 56ac1efe..1d8d8c07 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -71,6 +71,7 @@ private:
+ 	int facing_;
+ 	int orientation_;
+ 	bool rawStreamAvailable_;
++	bool hasAf_ = false;
+ 	int64_t maxFrameDuration_;
+ 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
+ 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index ecd32355..0efcfef1 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -8,6 +8,7 @@
+ #include "camera_device.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <fstream>
+ #include <time.h>
+ #include <set>
+@@ -911,6 +912,49 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 		controls.set(controls::ExposureValue, evSteps / 3.0f);
+ 	}
+ 
++	if (camera_->controls().find(&controls::AfMode) != camera_->controls().end()) {
++		if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry)) {
++			switch (*entry.data.u8) {
++			case ANDROID_CONTROL_AF_MODE_OFF:
++				controls.set(controls::AfMode, controls::AfModeManual);
++				break;
++			case ANDROID_CONTROL_AF_MODE_AUTO:
++			case ANDROID_CONTROL_AF_MODE_MACRO:
++				controls.set(controls::AfMode, controls::AfModeAuto);
++				break;
++			case ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO:
++			case ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE:
++			default:
++				controls.set(controls::AfMode, controls::AfModeContinuous);
++				break;
++			}
++		}
++
++		if (settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry)) {
++			if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_START)
++				controls.set(controls::AfTrigger, controls::AfTriggerStart);
++			else if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_CANCEL)
++				controls.set(controls::AfTrigger, controls::AfTriggerCancel);
++		}
++
++		if (settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry) && entry.count >= 5) {
++			const int32_t *d = entry.data.i32;
++			if (d[4] > 0 && d[2] > d[0] && d[3] > d[1]) {
++				Rectangle roi(d[0], d[1],
++					      static_cast<unsigned int>(d[2] - d[0]),
++					      static_cast<unsigned int>(d[3] - d[1]));
++				std::array<Rectangle, 1> wins = { roi };
++				controls.set(controls::AfWindows,
++					     Span<const Rectangle>(wins));
++			}
++		}
++
++		if (settings.getEntry(ANDROID_LENS_FOCUS_DISTANCE, &entry)) {
++			controls.set(controls::LensPosition,
++				     std::clamp(*entry.data.f, 0.0f, 10.0f));
++		}
++	}
++
+ 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
+ 		const uint8_t *data = entry.data.u8;
+ 		controls.set(controls::draft::FaceDetectMode, data[0]);
+@@ -1548,7 +1592,7 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	 * Total bytes for JPEG metadata: 82
+ 	 */
+ 	std::unique_ptr<CameraMetadata> resultMetadata =
+-		std::make_unique<CameraMetadata>(88, 166);
++		std::make_unique<CameraMetadata>(96, 256);
+ 	if (!resultMetadata->isValid()) {
+ 		LOG(HAL, Error) << "Failed to allocate result metadata";
+ 		return nullptr;
+@@ -1596,15 +1640,49 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+-	value = ANDROID_CONTROL_AF_MODE_OFF;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
+-
+-	value = ANDROID_CONTROL_AF_STATE_INACTIVE;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, value);
++	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
++	if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry))
++		afMode = *entry.data.u8;
++	resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
++
++	uint8_t afState = ANDROID_CONTROL_AF_STATE_INACTIVE;
++	const auto &lcAfState = metadata.get(controls::AfState);
++	if (lcAfState && afMode != ANDROID_CONTROL_AF_MODE_OFF) {
++		const bool continuous =
++			afMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
++			afMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
++		switch (*lcAfState) {
++		case controls::AfStateScanning:
++			afState = continuous ? ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN
++					     : ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
++			break;
++		case controls::AfStateFocused:
++			afState = continuous ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
++					     : ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
++			break;
++		case controls::AfStateFailed:
++			afState = continuous ? ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED
++					     : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
++			break;
++		default:
++			afState = ANDROID_CONTROL_AF_STATE_INACTIVE;
++			break;
++		}
++	}
++	resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, afState);
+ 
+-	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
++	found = settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry);
++	value = found ? *entry.data.u8 :
++			(uint8_t)ANDROID_CONTROL_AF_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
+ 
++	if (settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry) && entry.count >= 5)
++		resultMetadata->addEntry(ANDROID_CONTROL_AF_REGIONS, entry.data.i32, 5);
++
++	const auto &lensPos = metadata.get(controls::LensPosition);
++	if (lensPos)
++		resultMetadata->addEntry(ANDROID_LENS_FOCUS_DISTANCE, *lensPos);
++
+ 	value = ANDROID_CONTROL_AWB_MODE_AUTO;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_MODE, value);
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 6ee6823b..167bd81f 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include <algorithm>
++#include <array>
++#include <cmath>
+ #include <iterator>
+ #include <list>
+ #include <map>
+@@ -22,6 +24,7 @@
+ #include <vector>
+ 
+ #include <linux/media-bus-format.h>
++#include <linux/v4l2-controls.h>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -34,6 +37,7 @@
+ #include <libcamera/stream.h>
+ 
+ #include "libcamera/internal/camera.h"
++#include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/camera_manager.h"
+ #include "libcamera/internal/camera_sensor.h"
+ #include "libcamera/internal/camera_sensor_properties.h"
+@@ -364,6 +368,29 @@ public:
+ 
+ 	Rectangle scalerCrop_;
+ 
++	/* gta4lwifi: CDAF autofocus + digital zoom helpers */
++	void addExtraControls();
++	void afStart();
++	void afStop();
++	void afProcessRequest(const ControlList &controls);
++	void afProcessFrame(Request *request);
++	void afMoveLens(int32_t pos);
++
++	enum class AfPhase { Idle, CoarseScan, FineScan, Locked, Manual };
++	AfPhase afPhase_ = AfPhase::Idle;
++	int32_t afMode_ = controls::AfModeContinuous;
++	int32_t afState_ = controls::AfStateIdle;
++	int32_t afPos_ = 0;
++	int32_t afBestPos_ = 0;
++	uint64_t afBestScore_ = 0;
++	uint64_t afLockedScore_ = 0;
++	uint32_t afLockedLuma_ = 0;
++	unsigned int afStepIdx_ = 0;
++	unsigned int afSkipFrames_ = 0;
++	unsigned int afCooldown_ = 0;
++	unsigned int afBlurCount_ = 0;
++	std::vector<int32_t> afFineSteps_;
++
+ private:
+ 	void tryPipeline(unsigned int code, const Size &size);
+ 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
+@@ -682,9 +709,260 @@ int SimpleCameraData::init()
+ 		break;
+ 	}
+ 
++	addExtraControls();
++
+ 	return 0;
+ }
+ 
++void SimpleCameraData::addExtraControls()
++{
++	if (!swIsp_ || !sensor_)
++		return;
++
++	ControlInfoMap::Map ctrls;
++	for (const auto &[id, info] : controlInfo_)
++		ctrls.emplace(id, info);
++
++	const Rectangle maxCrop(sensor_->resolution());
++	if (maxCrop.width >= 64 && maxCrop.height >= 64) {
++		const Rectangle minCrop(0, 0, maxCrop.width / 4, maxCrop.height / 4);
++		ctrls[&controls::ScalerCrop] = ControlInfo(minCrop, maxCrop, maxCrop);
++	}
++
++	if (sensor_->focusLens()) {
++		ctrls[&controls::AfMode] = ControlInfo(
++			{ ControlValue(controls::AfModeManual),
++			  ControlValue(controls::AfModeAuto),
++			  ControlValue(controls::AfModeContinuous) },
++			ControlValue(controls::AfModeContinuous));
++		ctrls[&controls::AfTrigger] = ControlInfo(
++			{ ControlValue(controls::AfTriggerStart),
++			  ControlValue(controls::AfTriggerCancel) },
++			ControlValue(controls::AfTriggerCancel));
++		ctrls[&controls::LensPosition] = ControlInfo(0.0f, 10.0f, 0.0f);
++	}
++
++	controlInfo_ = ControlInfoMap(std::move(ctrls), controls::controls);
++}
++
++void SimpleCameraData::afMoveLens(int32_t pos)
++{
++	CameraLens *lens = sensor_ ? sensor_->focusLens() : nullptr;
++	if (!lens)
++		return;
++
++	pos = std::clamp<int32_t>(pos, 0, 1023);
++	if (pos != afPos_) {
++		lens->setFocusPosition(pos);
++		afPos_ = pos;
++	}
++}
++
++void SimpleCameraData::afStart()
++{
++	if (!sensor_ || !sensor_->focusLens())
++		return;
++
++	afBestPos_ = 384;
++	afBestScore_ = 0;
++	afLockedScore_ = 0;
++	afLockedLuma_ = 0;
++	afStepIdx_ = 0;
++	afCooldown_ = 0;
++	afBlurCount_ = 0;
++	afFineSteps_.clear();
++
++	if (afMode_ == controls::AfModeManual) {
++		afPhase_ = AfPhase::Manual;
++		afState_ = controls::AfStateIdle;
++		return;
++	}
++
++	afPhase_ = AfPhase::CoarseScan;
++	afState_ = controls::AfStateScanning;
++	afPos_ = -1;
++	afMoveLens(64);
++	afSkipFrames_ = 2;
++}
++
++void SimpleCameraData::afStop()
++{
++	if (!sensor_ || !sensor_->focusLens())
++		return;
++
++	afPhase_ = AfPhase::Idle;
++	afState_ = controls::AfStateIdle;
++	afMoveLens(0);
++}
++
++void SimpleCameraData::afProcessRequest(const ControlList &controls)
++{
++	if (!sensor_)
++		return;
++
++	const Rectangle maxCrop(sensor_->resolution());
++
++	if (const auto crop = controls.get(controls::ScalerCrop)) {
++		if (crop->width > 0 && crop->height > 0 && maxCrop.width > 0) {
++			scalerCrop_ = *crop;
++			const float zoom = std::clamp(
++				static_cast<float>(maxCrop.width) /
++					static_cast<float>(crop->width),
++				1.0f, 4.0f);
++			if (swIsp_)
++				swIsp_->setDigitalZoom(zoom);
++		}
++	}
++
++	if (!sensor_->focusLens())
++		return;
++
++	if (const auto wins = controls.get(controls::AfWindows)) {
++		if (!wins->empty() && maxCrop.width > 0 && maxCrop.height > 0 && swIsp_) {
++			const Rectangle &r = (*wins)[0];
++			if (r.width > 0 && r.height > 0) {
++				const float cx = (r.x + r.width / 2.0f) / maxCrop.width;
++				const float cy = (r.y + r.height / 2.0f) / maxCrop.height;
++				swIsp_->setAfRoi(cx, cy);
++			}
++		}
++	}
++
++	if (const auto mode = controls.get(controls::AfMode)) {
++		if (*mode != afMode_) {
++			afMode_ = *mode;
++			if (afMode_ == controls::AfModeManual) {
++				afPhase_ = AfPhase::Manual;
++				afState_ = controls::AfStateIdle;
++			} else if (afMode_ == controls::AfModeContinuous) {
++				afPhase_ = AfPhase::CoarseScan;
++				afState_ = controls::AfStateScanning;
++				afStepIdx_ = 0;
++				afBestScore_ = 0;
++				afMoveLens(64);
++				afSkipFrames_ = 1;
++			} else {
++				afPhase_ = AfPhase::Idle;
++				afState_ = controls::AfStateIdle;
++			}
++		}
++	}
++
++	if (afMode_ == controls::AfModeManual) {
++		if (const auto lp = controls.get(controls::LensPosition)) {
++			afMoveLens(static_cast<int32_t>(std::lround(
++				std::clamp(*lp, 0.0f, 10.0f) * 102.3f)));
++		}
++		return;
++	}
++
++	if (const auto trigger = controls.get(controls::AfTrigger)) {
++		if (*trigger == controls::AfTriggerStart) {
++			afPhase_ = AfPhase::CoarseScan;
++			afState_ = controls::AfStateScanning;
++			afStepIdx_ = 0;
++			afBestScore_ = 0;
++			afBlurCount_ = 0;
++			afMoveLens(64);
++			afSkipFrames_ = 1;
++		} else if (*trigger == controls::AfTriggerCancel) {
++			if (afMode_ == controls::AfModeAuto) {
++				afPhase_ = AfPhase::Idle;
++				afState_ = controls::AfStateIdle;
++			}
++		}
++	}
++}
++
++void SimpleCameraData::afProcessFrame(Request *request)
++{
++	if (!sensor_ || !sensor_->focusLens() || !swIsp_)
++		return;
++
++	static constexpr std::array<int32_t, 8> kCoarseSteps = {
++		64, 176, 288, 400, 512, 624, 736, 848
++	};
++
++	const auto [score, luma] = swIsp_->lastFocusStats();
++
++	if (afSkipFrames_ > 0) {
++		afSkipFrames_--;
++	} else if (afPhase_ == AfPhase::CoarseScan) {
++		if (score > afBestScore_) {
++			afBestScore_ = score;
++			afBestPos_ = afPos_;
++		}
++		afStepIdx_++;
++		if (afStepIdx_ < kCoarseSteps.size()) {
++			afMoveLens(kCoarseSteps[afStepIdx_]);
++			afSkipFrames_ = 1;
++		} else {
++			afFineSteps_.clear();
++			for (int32_t p = afBestPos_ - 72; p <= afBestPos_ + 72; p += 24)
++				afFineSteps_.push_back(std::clamp<int32_t>(p, 0, 1023));
++			afStepIdx_ = 0;
++			afBestScore_ = 0;
++			afPhase_ = AfPhase::FineScan;
++			afMoveLens(afFineSteps_[0]);
++			afSkipFrames_ = 1;
++		}
++	} else if (afPhase_ == AfPhase::FineScan) {
++		if (score > afBestScore_) {
++			afBestScore_ = score;
++			afBestPos_ = afPos_;
++		}
++		afStepIdx_++;
++		if (afStepIdx_ < afFineSteps_.size()) {
++			afMoveLens(afFineSteps_[afStepIdx_]);
++			afSkipFrames_ = 1;
++		} else {
++			afMoveLens(afBestPos_);
++			afLockedScore_ = afBestScore_;
++			afLockedLuma_ = luma;
++			afCooldown_ = 18;
++			afBlurCount_ = 0;
++			afPhase_ = AfPhase::Locked;
++			afState_ = controls::AfStateFocused;
++			LOG(SimplePipeline, Debug)
++				<< "CDAF locked at pos=" << afBestPos_
++				<< " score=" << afLockedScore_;
++		}
++	} else if (afPhase_ == AfPhase::Locked &&
++		   afMode_ == controls::AfModeContinuous) {
++		if (afCooldown_ > 0) {
++			afCooldown_--;
++			if (afCooldown_ == 0 && score > 0) {
++				afLockedScore_ = score;
++				afLockedLuma_ = luma;
++			}
++		} else {
++			const uint32_t lumaDiff = luma > afLockedLuma_
++							  ? (luma - afLockedLuma_)
++							  : (afLockedLuma_ - luma);
++			const bool sceneChanged =
++				(afLockedScore_ > 0 && score * 100 < afLockedScore_ * 72) ||
++				(lumaDiff > std::max<uint32_t>(18, afLockedLuma_ / 5));
++			if (sceneChanged) {
++				if (++afBlurCount_ >= 6) {
++					afPhase_ = AfPhase::CoarseScan;
++					afState_ = controls::AfStateScanning;
++					afStepIdx_ = 0;
++					afBestScore_ = 0;
++					afBlurCount_ = 0;
++					afMoveLens(kCoarseSteps[0]);
++					afSkipFrames_ = 1;
++				}
++			} else {
++				afBlurCount_ = 0;
++			}
++		}
++	}
++
++	request->_d()->metadata().set(controls::AfState, afState_);
++	request->_d()->metadata().set(controls::LensPosition,
++				      static_cast<float>(afPos_) / 102.3f);
++}
++
+ /*
+  * Generate a list of supported pipeline configurations for a sensor media bus
+  * code and size.
+@@ -1036,6 +1314,7 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ 
+ 	/* Complete the buffer and the request. */
+ 	Request *request = buffer->request();
++	afProcessFrame(request);
+ 	if (pipe->completeBuffer(request, buffer))
+ 		tryCompleteRequest(request);
+ }
+@@ -1069,8 +1348,26 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ 	 * Both problems should be fixed.
+ 	 */
+ 	if (!frameStartEmitter_) {
+-		ControlList ctrls(sensorControls);
+-		sensor_->setControls(&ctrls);
++		/*
++		 * gta4lwifi: V4L2 validates V4L2_CID_EXPOSURE (0x0098xxxx)
++		 * before V4L2_CID_VBLANK (0x009exxxx) inside a single
++		 * VIDIOC_S_EXT_CTRLS ioctl. Apply VBLANK first so raising
++		 * exposure above the previous frame length never fails with
++		 * -ERANGE and drops the whole control batch.
++		 */
++		if (sensorControls.contains(V4L2_CID_VBLANK)) {
++			ControlList vblankCtrl(sensor_->controls());
++			vblankCtrl.set(V4L2_CID_VBLANK,
++				       sensorControls.get(V4L2_CID_VBLANK));
++			sensor_->setControls(&vblankCtrl);
++		}
++		ControlList ctrls(sensor_->controls());
++		for (const auto &[id, val] : sensorControls) {
++			if (id != V4L2_CID_VBLANK)
++				ctrls.set(id, val);
++		}
++		if (!ctrls.empty())
++			sensor_->setControls(&ctrls);
+ 	}
+ }
+ 
+@@ -1663,7 +1960,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	} else {
+ 		ipa::softisp::IPAConfigInfo configInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
+-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
++		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
++		if (!ret)
++			data->addExtraControls();
++		return ret;
+ 	}
+ }
+ 
+@@ -1758,6 +2058,8 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++	data->afStart();
++
+ 	return 0;
+ }
+ 
+@@ -1767,6 +2069,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 	V4L2VideoDevice *video = data->video_;
+ 	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+ 
++	data->afStop();
++
+ 	if (frameStartEmitter) {
+ 		frameStartEmitter->setFrameStartEnabled(false);
+ 		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
+@@ -1816,6 +2120,8 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ 		}
+ 	}
+ 
++	data->afProcessRequest(request->controls());
++
+ 	data->frameInfo_.create(request, metadataRequired);
+ 	if (data->useConversion_) {
+ 		data->conversionQueue_.push({ request, std::move(buffers) });
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index e30a0527..c2914633 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <stdint.h>
++#include <utility>
+ 
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/object.h>
+@@ -57,6 +58,10 @@ public:
+ 
+ 	virtual const SharedFD &getStatsFD() = 0;
+ 
++	virtual void setDigitalZoom([[maybe_unused]] float zoom) {}
++	virtual void setAfRoi([[maybe_unused]] float cx, [[maybe_unused]] float cy) {}
++	virtual std::pair<uint64_t, uint32_t> lastFocusStats() const { return { 0, 0 }; }
++
+ 	unsigned int frameSize() { return outputConfig_.frameSize; }
+ 
+ 	Signal<FrameBuffer *> inputBufferReady;
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 1ed9855d..fb2a34fc 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -13,6 +13,7 @@
+ 
+ #if HAVE_SOFTISP_NV12
+ #include <libyuv/convert_from_argb.h>
++#include <libyuv/scale.h>
+ #endif
+ 
+ #include <algorithm>
+@@ -677,16 +678,65 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	PixelFormat debayerFormat = outputCfg.pixelFormat;
++	outSize_ = outputCfg.size;
++	digitalZoom_.store(1.0f, std::memory_order_relaxed);
++	afRoiX_.store(0.5f, std::memory_order_relaxed);
++	afRoiY_.store(0.5f, std::memory_order_relaxed);
++	lastFocusMeasure_.store(0, std::memory_order_relaxed);
++	lastFocusLuma_.store(0, std::memory_order_relaxed);
++
+ 	if (nv12Out_) {
+-		/* Debayer into an XRGB8888 scratch frame, convert in process() */
++		/*
++		 * gta4lwifi: debayer the full aspect-matched sensor FOV instead
++		 * of center-cropping to outputCfg.size, then downscale/zoom via
++		 * libyuv::NV12Scale in process().
++		 */
++		const Size maxWin = outSizeRange.max;
++		unsigned int winW = maxWin.width;
++		unsigned int winH = maxWin.height;
++		if (static_cast<uint64_t>(winW) * outSize_.height >
++		    static_cast<uint64_t>(winH) * outSize_.width) {
++			winW = static_cast<unsigned int>(
++				(static_cast<uint64_t>(winH) * outSize_.width) /
++				outSize_.height);
++		} else {
++			winH = static_cast<unsigned int>(
++				(static_cast<uint64_t>(winW) * outSize_.height) /
++				outSize_.width);
++		}
++		const unsigned int alignW = std::max(2u, inputConfig_.patternSize.width);
++		const unsigned int alignH = std::max(2u, inputConfig_.patternSize.height);
++		winW = std::clamp(winW, outSize_.width, maxWin.width) & ~(alignW - 1);
++		winH = std::clamp(winH, outSize_.height, maxWin.height) & ~(alignH - 1);
++		if (winW < outSize_.width)
++			winW = outSize_.width;
++		if (winH < outSize_.height)
++			winH = outSize_.height;
++
++		window_.width = winW;
++		window_.height = winH;
++		window_.x = ((inputCfg.size.width - window_.width) / 2) &
++			    ~(inputConfig_.patternSize.width - 1);
++		window_.y = ((inputCfg.size.height - window_.height) / 2) &
++			    ~(inputConfig_.patternSize.height - 1);
++
++		/* Debayer into an XRGB8888 scratch frame, convert/scale in process() */
+ 		debayerFormat = formats::XRGB8888;
+ 		nv12Stride_ = outputConfig_.stride;
+ 		unsigned int rgbFrameSize;
+ 		std::tie(outputConfig_.stride, rgbFrameSize) =
+-			strideAndFrameSize(debayerFormat, outputCfg.size);
++			strideAndFrameSize(debayerFormat, window_.size());
+ 		rgbScratch_.resize(rgbFrameSize);
++		nv12Scratch_.resize(window_.width * window_.height * 3 / 2);
+ 	} else {
++		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
++			    ~(inputConfig_.patternSize.width - 1);
++		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
++			    ~(inputConfig_.patternSize.height - 1);
++		window_.width = outputCfg.size.width;
++		window_.height = outputCfg.size.height;
+ 		rgbScratch_.clear();
++		nv12Scratch_.clear();
+ 	}
+ 
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+@@ -705,13 +755,6 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	 */
+ 	params_.gamma = 1.0;
+ 
+-	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+-		    ~(inputConfig_.patternSize.width - 1);
+-	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
+-		    ~(inputConfig_.patternSize.height - 1);
+-	window_.width = outputCfg.size.width;
+-	window_.height = outputCfg.size.height;
+-
+ 	/*
+ 	 * Set the stats window to the whole processed window. Its coordinates are
+ 	 * relative to the debayered area since debayering passes only the part of
+@@ -1122,9 +1165,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		if (output->planes().size() > 1) {
+ 			const unsigned int uvOff = output->planes()[1].offset -
+ 						   output->planes()[0].offset;
+-			const unsigned int h = window_.height;
++			const unsigned int h = outSize_.height;
+ 			for (unsigned int align = 1; align <= 1024; align <<= 1) {
+-				unsigned int s = (window_.width + align - 1) & ~(align - 1);
++				unsigned int s = (outSize_.width + align - 1) & ~(align - 1);
+ 				if (s && uvOff % s == 0 && uvOff / s >= h &&
+ 				    uvOff / s < h + 64) {
+ 					stride = s;
+@@ -1134,11 +1177,79 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		}
+ 		uint8_t *uv = out.planes().size() > 1
+ 				      ? out.planes()[1].data()
+-				      : y + stride * window_.height;
++				      : y + stride * outSize_.height;
++		const float zoom = std::clamp(digitalZoom_.load(std::memory_order_relaxed),
++					      1.0f, 4.0f);
+ 		/* libcamera XRGB8888 is B, G, R, X in memory: libyuv "ARGB" */
+-		libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
+-				   y, stride, uv, stride,
+-				   window_.width, window_.height);
++		if (window_.width == outSize_.width &&
++		    window_.height == outSize_.height &&
++		    zoom <= 1.005f) {
++			libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
++					   y, stride, uv, stride,
++					   outSize_.width, outSize_.height);
++		} else {
++			const unsigned int winW = window_.width;
++			const unsigned int winH = window_.height;
++			uint8_t *sY = nv12Scratch_.data();
++			uint8_t *sUV = sY + winW * winH;
++			libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
++					   sY, winW, sUV, winW, winW, winH);
++			unsigned int cropW = static_cast<unsigned int>(winW / zoom) & ~3u;
++			unsigned int cropH = static_cast<unsigned int>(winH / zoom) & ~3u;
++			cropW = std::clamp(cropW, 64u, winW);
++			cropH = std::clamp(cropH, 64u, winH);
++			unsigned int cropX = ((winW - cropW) / 2) & ~1u;
++			unsigned int cropY = ((winH - cropH) / 2) & ~1u;
++			const uint8_t *srcY = sY + cropY * winW + cropX;
++			const uint8_t *srcUV = sUV + (cropY / 2) * winW + cropX;
++			libyuv::NV12Scale(srcY, winW, srcUV, winW, cropW, cropH,
++					  y, stride, uv, stride,
++					  outSize_.width, outSize_.height,
++					  libyuv::kFilterBilinear);
++		}
++
++		/*
++		 * Measure contrast sharpness + mean luma over the AF ROI on the
++		 * output Y plane (already hot in CPU cache, ~0.04 ms/frame).
++		 */
++		if (outSize_.width >= 64 && outSize_.height >= 64) {
++			const float cx = std::clamp(afRoiX_.load(std::memory_order_relaxed),
++						    0.15f, 0.85f);
++			const float cy = std::clamp(afRoiY_.load(std::memory_order_relaxed),
++						    0.15f, 0.85f);
++			const unsigned int roiW = std::max(64u, outSize_.width * 2 / 5);
++			const unsigned int roiH = std::max(64u, outSize_.height * 2 / 5);
++			const unsigned int x0 = std::min<unsigned int>(
++				outSize_.width - roiW,
++				static_cast<unsigned int>(std::max(0.0f, cx * outSize_.width - roiW / 2.0f)));
++			const unsigned int y0 = std::min<unsigned int>(
++				outSize_.height - roiH,
++				static_cast<unsigned int>(std::max(0.0f, cy * outSize_.height - roiH / 2.0f)));
++			const unsigned int x1 = std::min(outSize_.width - 4, x0 + roiW);
++			const unsigned int y1 = std::min(outSize_.height - 4, y0 + roiH);
++			uint64_t gradSum = 0;
++			uint64_t lumaSum = 0;
++			uint64_t cnt = 0;
++			for (unsigned int py = y0; py < y1; py += 2) {
++				const uint8_t *row = y + py * stride;
++				const uint8_t *row2 = y + (py + 2) * stride;
++				for (unsigned int px = x0; px < x1; px += 2) {
++					int v = row[px];
++					int gx = static_cast<int>(row[px + 2]) - v;
++					int gy = static_cast<int>(row2[px]) - v;
++					gradSum += static_cast<uint64_t>(gx * gx + gy * gy);
++					lumaSum += static_cast<uint64_t>(v);
++					cnt++;
++				}
++			}
++			if (cnt > 0) {
++				lastFocusMeasure_.store((gradSum * 100) / cnt,
++							std::memory_order_relaxed);
++				lastFocusLuma_.store(static_cast<uint32_t>(lumaSum / cnt),
++						     std::memory_order_relaxed);
++			}
++		}
++
+ 		for (unsigned int i = 0; i < out.planes().size(); i++)
+ 			metadata.planes()[i].bytesused = out.planes()[i].size();
+ 	} else
+@@ -1160,6 +1271,25 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	inputBufferReady.emit(input);
+ }
+ 
++void DebayerCpu::setDigitalZoom(float zoom)
++{
++	digitalZoom_.store(std::clamp(zoom, 1.0f, 4.0f), std::memory_order_relaxed);
++}
++
++void DebayerCpu::setAfRoi(float cx, float cy)
++{
++	afRoiX_.store(std::clamp(cx, 0.15f, 0.85f), std::memory_order_relaxed);
++	afRoiY_.store(std::clamp(cy, 0.15f, 0.85f), std::memory_order_relaxed);
++}
++
++std::pair<uint64_t, uint32_t> DebayerCpu::lastFocusStats() const
++{
++	return {
++		lastFocusMeasure_.load(std::memory_order_relaxed),
++		lastFocusLuma_.load(std::memory_order_relaxed),
++	};
++}
++
+ int DebayerCpu::start()
+ {
+ 	for (auto &thread : threads_)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index fca22507..b2a33630 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ #include <stdint.h>
+ #include <vector>
+@@ -48,6 +49,9 @@ public:
+ 	void stop() override;
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+ 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
++	void setDigitalZoom(float zoom) override;
++	void setAfRoi(float cx, float cy) override;
++	std::pair<uint64_t, uint32_t> lastFocusStats() const override;
+ 
+ private:
+ 	friend class DebayerCpuThread;
+@@ -154,10 +158,17 @@ private:
+ 	debayerFn debayer2_;
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
+-	/* NV12 output: debayer to XRGB8888 in rgbScratch_, then convert */
++	/* NV12 output: debayer to XRGB8888 in rgbScratch_, then convert/scale */
+ 	bool nv12Out_ = false;
+ 	unsigned int nv12Stride_ = 0;
++	Size outSize_;
+ 	std::vector<uint8_t> rgbScratch_;
++	std::vector<uint8_t> nv12Scratch_;
++	std::atomic<float> digitalZoom_{ 1.0f };
++	std::atomic<float> afRoiX_{ 0.5f };
++	std::atomic<float> afRoiY_{ 0.5f };
++	std::atomic<uint64_t> lastFocusMeasure_{ 0 };
++	std::atomic<uint32_t> lastFocusLuma_{ 0 };
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 627625b4..94a4f378 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -438,6 +438,23 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *outpu
+ 			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+ }
+ 
++void SoftwareIsp::setDigitalZoom(float zoom)
++{
++	if (debayer_)
++		debayer_->setDigitalZoom(zoom);
++}
++
++void SoftwareIsp::setAfRoi(float cx, float cy)
++{
++	if (debayer_)
++		debayer_->setAfRoi(cx, cy);
++}
++
++std::pair<uint64_t, uint32_t> SoftwareIsp::lastFocusStats() const
++{
++	return debayer_ ? debayer_->lastFocusStats() : std::pair<uint64_t, uint32_t>{ 0, 0 };
++}
++
+ void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)
+ {
+ 	debayerParams_ = *sharedParams_;
