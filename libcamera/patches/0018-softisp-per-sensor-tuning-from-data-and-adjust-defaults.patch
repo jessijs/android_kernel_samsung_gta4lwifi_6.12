@@ -1,0 +1,96 @@
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -24,8 +24,13 @@ constexpr float kDefaultSaturation = 1.0f;
+ 
+ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
+ 
+-int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
++int Adjust::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	/* gta4lwifi: per-sensor default contrast and saturation */
++	defContrast_ = tuningData["contrast"].get<double>(1.12);
++	if (tuningData.contains("saturation"))
++		defSaturation_ = tuningData["saturation"].get<double>(1.0);
++
+ 	context.ctrlMap[&controls::Gamma] =
+ 		ControlInfo(0.1f, 10.0f, kDefaultGamma);
+ 	context.ctrlMap[&controls::Contrast] =
+@@ -40,9 +45,9 @@ int Adjust::configure(IPAContext &context,
+ 		      [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	context.activeState.knobs.gamma = kDefaultGamma;
+-	/* gta4lwifi: gentle default contrast to avoid washed-out indoor shadows. */
+-	context.activeState.knobs.contrast = 1.12f;
+-	context.activeState.knobs.saturation = std::optional<float>();
++	/* gta4lwifi: defaults from the tuning file (contrast 1.12 if unset). */
++	context.activeState.knobs.contrast = defContrast_;
++	context.activeState.knobs.saturation = defSaturation_;
+ 
+ 	return 0;
+ }
+diff --git a/src/ipa/softisp/algorithms/adjust.h b/src/ipa/softisp/algorithms/adjust.h
+--- a/src/ipa/softisp/algorithms/adjust.h
++++ b/src/ipa/softisp/algorithms/adjust.h
+@@ -7,6 +7,8 @@
+ 
+ #pragma once
+ 
++#include <optional>
++
+ #include "libcamera/internal/matrix.h"
+ 
+ #include <libipa/interpolator.h>
+@@ -43,6 +45,9 @@ public:
+ 
+ private:
+ 	void applySaturation(Matrix<float, 3, 3> &ccm, float saturation);
++
++	float defContrast_ = 1.12f;
++	std::optional<float> defSaturation_;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -9,7 +9,9 @@
+ #include <chrono>
+ #include <cmath>
+ #include <stdint.h>
++#include <string>
+ #include <sys/mman.h>
++#include <unistd.h>
+ 
+ #include <linux/v4l2-controls.h>
+ 
+@@ -113,13 +115,26 @@ int IPASoftIsp::init(const IPASettings &settings,
+ 	context_.sensorInfo = sensorInfo;
+ 	context_.sensorControls = sensorControls;
+ 
+-	/* Load the tuning data file */
+-	File file(settings.configurationFile);
++	/*
++	 * Load the tuning data file.
++	 *
++	 * gta4lwifi: /vendor has almost no free inodes, so a per-sensor tuning
++	 * file may live in /data/vendor/camera/libcamera/<model>.yaml instead
++	 * and takes precedence over the file found by the IPA proxy.
++	 */
++	std::string tuningPath = settings.configurationFile;
++	const std::string dataTuning =
++		"/data/vendor/camera/libcamera/" + settings.sensorModel + ".yaml";
++	if (!settings.sensorModel.empty() && access(dataTuning.c_str(), R_OK) == 0)
++		tuningPath = dataTuning;
++	LOG(IPASoftIsp, Info) << "Using tuning file " << tuningPath;
++
++	File file(tuningPath);
+ 	if (!file.open(File::OpenModeFlag::ReadOnly)) {
+ 		int ret = file.error();
+ 		LOG(IPASoftIsp, Error)
+ 			<< "Failed to open configuration file "
+-			<< settings.configurationFile << ": " << strerror(-ret);
++			<< tuningPath << ": " << strerror(-ret);
+ 		return ret;
+ 	}
+ 
