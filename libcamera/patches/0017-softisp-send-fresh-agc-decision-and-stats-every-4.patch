@@ -1,0 +1,64 @@
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -44,7 +44,7 @@ public:
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 3;
++	static constexpr uint32_t kStatPerNumFrames = 4;
+ 
+ 	bool isValid() const { return sharedStats_.fd().isValid(); }
+ 
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -5,7 +5,9 @@
+  * Software ISP Image Processing Algorithm module
+  */
+ 
++#include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <stdint.h>
+ #include <sys/mman.h>
+ 
+@@ -253,8 +255,37 @@ void IPASoftIsp::processStats(const uint32_t frame,
+ 		algo->process(context_, frame, frameContext, stats_, metadata);
+ 	metadataReady.emit(frame, metadata);
+ 
++	/*
++	 * gta4lwifi: the soft ISP prepares a frame only after it has been
++	 * captured, so frameContext.agc still holds the exposure chosen before
++	 * these statistics. Sending it delays every AGC decision by the frames
++	 * already in flight, and the AE overshoots back and forth (the preview
++	 * flickers for ~2 s after opening the camera). Send the decision that
++	 * was just made instead, with a frame length that fits it.
++	 */
++	agc::FrameContext next = frameContext.agc;
++	const agc::ActiveState &agcState = context_.activeState.agc;
++	const agc::Session &agcSession = context_.configuration.agc;
++	if (next.autoExposureEnabled) {
++		next.exposure = agcState.automatic.exposure;
++		next.quantizationGain = agcState.automatic.quantizationGain;
++	}
++	if (next.autoGainEnabled)
++		next.gain = agcState.automatic.gain;
++	if (next.autoExposureEnabled && agcSession.lineDuration > utils::Duration(0)) {
++		const uint32_t maxLines = static_cast<uint32_t>(
++			next.maxFrameDuration / agcSession.lineDuration);
++		const uint32_t minLines = static_cast<uint32_t>(std::ceil(
++			next.minFrameDuration / agcSession.lineDuration));
++		const uint32_t frameLength = std::max<uint32_t>(
++			std::min(minLines, maxLines),
++			next.exposure + agcSession.sensor.exposureMargin);
++		if (frameLength > agcSession.sensor.outputSize.height)
++			next.vblank = frameLength - agcSession.sensor.outputSize.height;
++	}
++
+ 	ControlList ctrls(context_.sensorControls);
+-	agc::prepareControls(ctrls, context_.camHelper.get(), frameContext.agc);
++	agc::prepareControls(ctrls, context_.camHelper.get(), next);
+ 	setSensorControls.emit(ctrls);
+ }
+ 
