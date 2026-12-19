@@ -1,0 +1,36 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index fa9fa28..598acfd 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -919,7 +919,14 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 		120, 200, 280, 360, 440, 520, 600, 680
+ 	};
+ 
+-	const auto [score, luma] = swIsp_->lastFocusStats();
++	const auto [rawScore, luma] = swIsp_->lastFocusStats();
++	/*
++	 * gta4lwifi: the gradient energy grows with the square of the
++	 * brightness, so AE changes during a scan moved the peak. Normalise
++	 * it by the ROI luma to compare positions on contrast alone.
++	 */
++	const uint64_t lumaClamped = std::max<uint64_t>(luma, 8);
++	const uint64_t score = rawScore * 4096 / (lumaClamped * lumaClamped);
+ 
+ 	if (afSkipFrames_ > 0 || afSettle_ > 0) {
+ 		if (afSkipFrames_ > 0)
+@@ -932,7 +939,14 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 			afBestPos_ = afPos_;
+ 		}
+ 		afStepIdx_++;
+-		if (afStepIdx_ < kCoarseSteps.size()) {
++		/*
++		 * gta4lwifi: stop the coarse sweep once the score has clearly
++		 * fallen past a peak, instead of always visiting every step.
++		 */
++		const bool pastPeak = afStepIdx_ >= 3 && afBestScore_ > 0 &&
++				      score * 100 < afBestScore_ * 55 &&
++				      afPos_ >= afBestPos_ + 160;
++		if (afStepIdx_ < kCoarseSteps.size() && !pastPeak) {
+ 			afMoveLens(kCoarseSteps[afStepIdx_]);
+ 			afSkipFrames_ = 1;
+ 		} else {
