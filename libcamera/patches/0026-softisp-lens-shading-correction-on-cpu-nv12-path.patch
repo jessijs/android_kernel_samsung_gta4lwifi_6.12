@@ -1,0 +1,150 @@
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index edb5335..2214d50 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -46,6 +46,7 @@ static int argbToNV12Full(const uint8_t *argb, int argbStride,
+ #endif
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+@@ -663,8 +664,11 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
+ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 			  const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 			  bool ccmEnabled,
+-			  [[maybe_unused]] bool lscEnabled)
++			  bool lscEnabled)
+ {
++	lscEnabled_ = lscEnabled;
++	lscActive_ = false;
++	lscLutVersion_ = ~0ULL;
+ 	if (getInputConfig(inputCfg.pixelFormat, inputConfig_) != 0) {
+ 		LOG(Debayer, Error)
+ 			<< "Unsupported input format " << inputCfg.pixelFormat;
+@@ -780,6 +784,18 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		nv12Scratch_.clear();
+ 	}
+ 
++	if (nv12Out_ && lscEnabled_ && window_.width > 1) {
++		constexpr unsigned int g = DebayerParams::kLscGridSize;
++		lscColIdx_.resize(window_.width);
++		lscColW_.resize(window_.width);
++		for (unsigned int x = 0; x < window_.width; x++) {
++			const unsigned int pos = x * (g - 1) * 256 / (window_.width - 1);
++			lscColIdx_[x] = std::min(pos >> 8, g - 2);
++			lscColW_[x] = pos - lscColIdx_[x] * 256 > 255 ? 255
++								      : pos - lscColIdx_[x] * 256;
++		}
++	}
++
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+ 				      debayerFormat,
+ 				      ccmEnabled);
+@@ -940,6 +956,39 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 		process4(frame, src, dst);
+ 
+ #if HAVE_SOFTISP_NV12
++	if (debayer_->nv12DstY_ && debayer_->lscActive_) {
++		constexpr unsigned int g = DebayerParams::kLscGridSize;
++		const unsigned int rgbStride = debayer_->outputConfig_.stride;
++		const unsigned int w = window.width;
++		const unsigned int h = window.height;
++		const uint16_t *colIdx = debayer_->lscColIdx_.data();
++		const uint8_t *colW = debayer_->lscColW_.data();
++		uint16_t rowv[3][g];
++		for (unsigned int y = yStart_; y < yEnd_; y++) {
++			const unsigned int pos = h > 1 ? y * (g - 1) * 256 / (h - 1) : 0;
++			const unsigned int iy = std::min(pos >> 8, g - 2);
++			const unsigned int wy = std::min(pos - iy * 256, 256u);
++			for (unsigned int c = 0; c < 3; c++) {
++				const uint16_t *g0 = debayer_->lscGrid_[c].data() + iy * g;
++				const uint16_t *g1 = g0 + g;
++				for (unsigned int k = 0; k < g; k++)
++					rowv[c][k] = (g0[k] * (256 - wy) + g1[k] * wy) >> 8;
++			}
++			/* XRGB8888 is B, G, R, X in memory; grid channels are R, G, B */
++			uint8_t *p = debayer_->rgbScratch_.data() + y * rgbStride;
++			for (unsigned int x = 0; x < w; x++, p += 4) {
++				const unsigned int k = colIdx[x];
++				const unsigned int wx = colW[x];
++				const unsigned int gr = (rowv[0][k] * (256 - wx) + rowv[0][k + 1] * wx) >> 8;
++				const unsigned int gg = (rowv[1][k] * (256 - wx) + rowv[1][k + 1] * wx) >> 8;
++				const unsigned int gb = (rowv[2][k] * (256 - wx) + rowv[2][k + 1] * wx) >> 8;
++				p[0] = std::min(255u, (p[0] * gb) >> 8);
++				p[1] = std::min(255u, (p[1] * gg) >> 8);
++				p[2] = std::min(255u, (p[2] * gr) >> 8);
++			}
++		}
++	}
++
+ 	/*
+ 	 * Convert this thread's band to NV12 right away, while it is still hot
+ 	 * in the cache, instead of converting the whole frame serially once all
+@@ -1169,6 +1218,34 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
+ 	params_ = params;
+ }
+ 
++void DebayerCpu::updateLscGrid(const DebayerParams &params)
++{
++	if (params.lscLutVersion == lscLutVersion_)
++		return;
++	lscLutVersion_ = params.lscLutVersion;
++
++	/*
++	 * The table holds linear UQ2.6 gains. The CPU path applies them after
++	 * the gamma curve, so convert each gain to the gamma domain (Q8).
++	 */
++	constexpr unsigned int g = DebayerParams::kLscGridSize;
++	constexpr unsigned int n = g * g;
++	const float gamma = params.gamma > 0.0f ? params.gamma : 1.0f;
++	bool identity = true;
++	for (unsigned int c = 0; c < 3; c++) {
++		lscGrid_[c].resize(n);
++		for (unsigned int i = 0; i < n; i++) {
++			const uint8_t v = params.lscLut[i * DebayerParams::kLscValuesPerCell + c];
++			if (v != 64)
++				identity = false;
++			const float gain = std::pow(v / 64.0f, gamma);
++			lscGrid_[c][i] = static_cast<uint16_t>(
++				std::clamp(gain * 256.0f + 0.5f, 0.0f, 1023.0f));
++		}
++	}
++	lscActive_ = !identity && !lscColIdx_.empty();
++}
++
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
+ {
+ 	bench_.startFrame();
+@@ -1178,6 +1255,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	dmaSyncBegin(dmaSyncers, input, output);
+ 
+ 	updateLookupTables(params);
++	if (nv12Out_ && lscEnabled_)
++		updateLscGrid(params);
+ 
+ 	/* Copy metadata from the input buffer */
+ 	FrameMetadata &metadata = output->_d()->metadata();
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index d64f20e..1117a2b 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -165,6 +165,17 @@ private:
+ 	uint8_t *nv12DstY_ = nullptr;
+ 	uint8_t *nv12DstUV_ = nullptr;
+ 	unsigned int nv12DstStride_ = 0;
++	/*
++	 * gta4lwifi: lens shading correction on the CPU path, applied to the
++	 * XRGB scratch band in the gamma domain (Q8 gains on the 17x17 grid).
++	 */
++	void updateLscGrid(const DebayerParams &params);
++	bool lscEnabled_ = false;
++	bool lscActive_ = false;
++	uint64_t lscLutVersion_ = ~0ULL;
++	std::vector<uint16_t> lscGrid_[3];
++	std::vector<uint16_t> lscColIdx_;
++	std::vector<uint8_t> lscColW_;
+ 	Size outSize_;
+ 	std::vector<uint8_t> rgbScratch_;
+ 	std::vector<uint8_t> nv12Scratch_;
