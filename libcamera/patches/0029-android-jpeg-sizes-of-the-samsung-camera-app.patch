@@ -1,0 +1,119 @@
+gta4lwifi: advertise the JPEG sizes of the Samsung camera app
+
+The app only offers 3264x2448 (rear) and 2592x1936 (front) and fell back
+to 2 MP. Advertise them and encode from the nearest native soft ISP size.
+
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 495d51a..bd37dbe 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstdlib>
+ #include <map>
+ #include <span>
+ #include <stdint.h>
+@@ -484,6 +485,23 @@ CameraCapabilities::initializeRawResolutions(const PixelFormat &pixelFormat)
+  * stream configurations to be reported to the Android camera framework through
+  * the camera static metadata.
+  */
++Size CameraCapabilities::nativeJpegSourceSize(const Size &size) const
++{
++	for (const auto &entry : streamConfigurations_)
++		if (entry.androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888 &&
++		    entry.resolution == size)
++			return size;
++	for (const auto &entry : streamConfigurations_) {
++		if (entry.androidFormat != HAL_PIXEL_FORMAT_YCbCr_420_888)
++			continue;
++		const Size &r = entry.resolution;
++		if (std::abs(static_cast<int>(r.width) - static_cast<int>(size.width)) <= 16 &&
++		    std::abs(static_cast<int>(r.height) - static_cast<int>(size.height)) <= 16)
++			return r;
++	}
++	return size;
++}
++
+ int CameraCapabilities::initializeStreamConfigurations()
+ {
+ 	/*
+@@ -751,6 +769,40 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 		maxJpegBufferSize_ = maxJpegSize.width * maxJpegSize.height * 1.5;
+ 	}
+ 
++	/*
++	 * gta4lwifi: Samsung's camera app only offers the still sizes of the
++	 * tablet it was made for (3264x2448 rear, 2592x1936 front) and falls
++	 * back to 2 MP when they are missing. The soft ISP crops a few pixels
++	 * (3256x2448, 2584x1944), so advertise those JPEG sizes too and encode
++	 * them from the nearest native stream (the JPEG carries its real size).
++	 */
++	static const Size kAppJpegSizes[] = { { 3264, 2448 }, { 2592, 1936 } };
++	for (const Size &extra : kAppJpegSizes) {
++		bool present = false;
++		for (const auto &entry : streamConfigurations_)
++			if (entry.androidFormat == HAL_PIXEL_FORMAT_BLOB &&
++			    entry.resolution == extra)
++				present = true;
++		if (present)
++			continue;
++		for (const auto &entry : streamConfigurations_) {
++			if (entry.androidFormat != HAL_PIXEL_FORMAT_YCbCr_420_888)
++				continue;
++			const Size &r = entry.resolution;
++			if (std::abs(static_cast<int>(r.width) - static_cast<int>(extra.width)) > 16 ||
++			    std::abs(static_cast<int>(r.height) - static_cast<int>(extra.height)) > 16)
++				continue;
++			Camera3StreamConfiguration jpeg = entry;
++			jpeg.resolution = extra;
++			jpeg.androidFormat = HAL_PIXEL_FORMAT_BLOB;
++			streamConfigurations_.push_back(jpeg);
++			maxJpegBufferSize_ = std::max<unsigned int>(maxJpegBufferSize_,
++				extra.width * extra.height * 1.5);
++			LOG(HAL, Info) << "JPEG " << extra << " from native " << r;
++			break;
++		}
++	}
++
+ 	LOG(HAL, Debug) << "Collected stream configuration map: ";
+ 	for (const auto &entry : streamConfigurations_)
+ 		LOG(HAL, Debug) << "{ " << entry.resolution << " - "
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index 1d8d8c0..81147af 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -31,6 +31,7 @@ public:
+ 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
+ 	libcamera::PixelFormat toPixelFormat(int format) const;
+ 	unsigned int maxJpegBufferSize() const { return maxJpegBufferSize_; }
++	libcamera::Size nativeJpegSourceSize(const libcamera::Size &size) const;
+ 
+ 	std::unique_ptr<CameraMetadata> requestTemplateManual() const;
+ 	std::unique_ptr<CameraMetadata> requestTemplatePreview() const;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 9f4ecfb..fb09892 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -750,7 +750,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			    static_cast<uint64_t>(streamConfigs[0].config.size.width) *
+ 				    streamConfigs[0].config.size.height) {
+ 			Camera3StreamConfig full;
+-			full.config.size = Size(jpegStream->width, jpegStream->height);
++			full.config.size = capabilities_.nativeJpegSourceSize(
++				Size(jpegStream->width, jpegStream->height));
+ 			full.config.pixelFormat = formats::NV12;
+ 			full.streams = { { jpegStream, CameraStream::Type::Internal } };
+ 			for (auto &s : streamConfigs[0].streams) {
+@@ -803,8 +804,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			 * stream configuration reworks.
+ 			 */
+ 			Camera3StreamConfig streamConfig;
+-			streamConfig.config.size.width = jpegStream->width;
+-			streamConfig.config.size.height = jpegStream->height;
++			streamConfig.config.size = capabilities_.nativeJpegSourceSize(
++				Size(jpegStream->width, jpegStream->height));
+ 			streamConfig.config.pixelFormat = formats::NV12;
+ 			streamConfigs.push_back(std::move(streamConfig));
+ 
