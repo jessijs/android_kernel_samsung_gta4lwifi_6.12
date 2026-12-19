@@ -1,0 +1,149 @@
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index f15f467..edb5335 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -939,6 +939,23 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ 	else
+ 		process4(frame, src, dst);
+ 
++#if HAVE_SOFTISP_NV12
++	/*
++	 * Convert this thread's band to NV12 right away, while it is still hot
++	 * in the cache, instead of converting the whole frame serially once all
++	 * threads are done. Bands start on even lines, so the 2x2 chroma blocks
++	 * never straddle two threads.
++	 */
++	if (debayer_->nv12DstY_) {
++		const unsigned int rgbStride = debayer_->outputConfig_.stride;
++		const unsigned int dstStride = debayer_->nv12DstStride_;
++		argbToNV12Full(debayer_->rgbScratch_.data() + yStart_ * rgbStride, rgbStride,
++			       debayer_->nv12DstY_ + yStart_ * dstStride, dstStride,
++			       debayer_->nv12DstUV_ + (yStart_ / 2) * dstStride, dstStride,
++			       window.width, yEnd_ - yStart_);
++	}
++#endif
++
+ 	debayer_->workPendingMutex_.lock();
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+ 	debayer_->workPendingMutex_.unlock();
+@@ -1183,22 +1200,15 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	workPendingMutex_.unlock();
+ 
+ 	uint8_t *dst = nv12Out_ ? rgbScratch_.data() : out.planes()[0].data();
+-	for (auto &thread : threads_)
+-		thread->invokeMethod(&DebayerCpuThread::process,
+-				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), dst);
+-
+-	{
+-		MutexLocker locker(workPendingMutex_);
+-		workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
+-			return workPending_ == 0;
+-		});
+-	}
+ 
+ #if HAVE_SOFTISP_NV12
++	uint8_t *nvY = nullptr;
++	uint8_t *nvUV = nullptr;
++	unsigned int nvStride = nv12Stride_;
++	bool nvDirect = false;
++	nv12DstY_ = nullptr;
+ 	if (nv12Out_) {
+-		uint8_t *y = out.planes()[0].data();
+-		unsigned int stride = nv12Stride_;
++		nvY = out.planes()[0].data();
+ 		/*
+ 		 * Android gralloc buffers (minigbm msm) align the stride and the
+ 		 * scanlines: work the stride out of where the UV plane starts.
+@@ -1211,33 +1221,60 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 				unsigned int s = (outSize_.width + align - 1) & ~(align - 1);
+ 				if (s && uvOff % s == 0 && uvOff / s >= h &&
+ 				    uvOff / s < h + 64) {
+-					stride = s;
++					nvStride = s;
+ 					break;
+ 				}
+ 			}
+ 		}
+-		uint8_t *uv = out.planes().size() > 1
+-				      ? out.planes()[1].data()
+-				      : y + stride * outSize_.height;
++		nvUV = out.planes().size() > 1
++			       ? out.planes()[1].data()
++			       : nvY + nvStride * outSize_.height;
+ 		const float zoom = std::clamp(digitalZoom_.load(std::memory_order_relaxed),
+ 					      1.0f, 4.0f);
+-		/* libcamera XRGB8888 is B, G, R, X in memory: libyuv "ARGB" */
+-		if (window_.width == outSize_.width &&
+-		    window_.height == outSize_.height &&
+-		    zoom <= 1.005f) {
+-			argbToNV12Full(rgbScratch_.data(), outputConfig_.stride,
+-					   y, stride, uv, stride,
+-					   outSize_.width, outSize_.height);
++		nvDirect = window_.width == outSize_.width &&
++			   window_.height == outSize_.height && zoom <= 1.005f;
++		if (nvDirect) {
++			nv12DstY_ = nvY;
++			nv12DstUV_ = nvUV;
++			nv12DstStride_ = nvStride;
+ 		} else {
+-			const unsigned int winW = window_.width;
+-			const unsigned int winH = window_.height;
+-			const size_t nv12Needed = static_cast<size_t>(winW) * winH * 3 / 2;
++			const size_t nv12Needed = static_cast<size_t>(window_.width) *
++						  window_.height * 3 / 2;
+ 			if (nv12Scratch_.size() < nv12Needed)
+ 				nv12Scratch_.resize(nv12Needed);
++			nv12DstY_ = nv12Scratch_.data();
++			nv12DstUV_ = nv12DstY_ + window_.width * window_.height;
++			nv12DstStride_ = window_.width;
++		}
++	}
++#endif
++
++	for (auto &thread : threads_)
++		thread->invokeMethod(&DebayerCpuThread::process,
++				     ConnectionTypeQueued, frame,
++				     in.planes()[0].data(), dst);
++
++	{
++		MutexLocker locker(workPendingMutex_);
++		workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
++			return workPending_ == 0;
++		});
++	}
++
++#if HAVE_SOFTISP_NV12
++	if (nv12Out_) {
++		/* The worker threads already wrote NV12 (direct) or nv12Scratch_ */
++		nv12DstY_ = nullptr;
++		uint8_t *y = nvY;
++		uint8_t *uv = nvUV;
++		const unsigned int stride = nvStride;
++		const float zoom = std::clamp(digitalZoom_.load(std::memory_order_relaxed),
++					      1.0f, 4.0f);
++		if (!nvDirect) {
++			const unsigned int winW = window_.width;
++			const unsigned int winH = window_.height;
+ 			uint8_t *sY = nv12Scratch_.data();
+ 			uint8_t *sUV = sY + winW * winH;
+-			argbToNV12Full(rgbScratch_.data(), outputConfig_.stride,
+-					   sY, winW, sUV, winW, winW, winH);
+ 			unsigned int cropW = static_cast<unsigned int>(winW / zoom) & ~3u;
+ 			unsigned int cropH = static_cast<unsigned int>(winH / zoom) & ~3u;
+ 			cropW = std::clamp(cropW, 64u, winW);
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index ca54ab9..3e25204 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -161,6 +161,10 @@ private:
+ 	/* NV12 output: debayer to XRGB8888 in rgbScratch_, then convert/scale */
+ 	bool nv12Out_ = false;
+ 	unsigned int nv12Stride_ = 0;
++	/* Per-frame NV12 destination, converted band by band in the worker threads */
++	uint8_t *nv12DstY_ = nullptr;
++	uint8_t *nv12DstUV_ = nullptr;
++	unsigned int nv12DstStride_ = 0;
+ 	Size outSize_;
+ 	std::vector<uint8_t> rgbScratch_;
+ 	std::vector<uint8_t> nv12Scratch_;
