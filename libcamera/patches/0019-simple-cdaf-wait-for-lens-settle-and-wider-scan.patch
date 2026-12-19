@@ -1,0 +1,52 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -100,4 +100,5 @@
+ 	unsigned int afStepIdx_ = 0;
+ 	unsigned int afSkipFrames_ = 0;
++	unsigned int afSettle_ = 0;
+ 	unsigned int afCooldown_ = 0;
+ 	unsigned int afBlurCount_ = 0;
+@@ -780,7 +781,14 @@ void SimpleCameraData::afMoveLens(int32_t pos)
+ 		lens->setFocusPosition(cur);
+ 		if (cur != pos)
+ 			usleep(2500);
+ 	}
+ 	afPos_ = pos;
++	/*
++	 * gta4lwifi: the focus score is measured on frames that were already
++	 * being exposed when the lens moved (sensor + soft ISP latency), so
++	 * ignore the next frames, or the score lands on the wrong position
++	 * and CDAF locks off focus.
++	 */
++	afSettle_ = 3;
+ }
+ 
+@@ -906,12 +914,15 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 	if (!sensor_ || !sensor_->focusLens() || !swIsp_)
+ 		return;
+ 
+-	static constexpr std::array<int32_t, 6> kCoarseSteps = {
+-		180, 260, 340, 420, 500, 580
++	static constexpr std::array<int32_t, 8> kCoarseSteps = {
++		120, 200, 280, 360, 440, 520, 600, 680
+ 	};
+ 
+ 	const auto [score, luma] = swIsp_->lastFocusStats();
+ 
+-	if (afSkipFrames_ > 0) {
+-		afSkipFrames_--;
++	if (afSkipFrames_ > 0 || afSettle_ > 0) {
++		if (afSkipFrames_ > 0)
++			afSkipFrames_--;
++		if (afSettle_ > 0)
++			afSettle_--;
+ 	} else if (afPhase_ == AfPhase::CoarseScan) {
+@@ -926,5 +938,5 @@ void SimpleCameraData::afProcessFrame(Request *request)
+ 			afFineSteps_.clear();
+-			for (int32_t delta : { -30, 0, 30 })
+-				afFineSteps_.push_back(std::clamp<int32_t>(afBestPos_ + delta, 140, 640));
++			for (int32_t delta : { -40, -20, 0, 20, 40 })
++				afFineSteps_.push_back(std::clamp<int32_t>(afBestPos_ + delta, 80, 760));
+ 			afStepIdx_ = 0;
+ 			afBestScore_ = 0;

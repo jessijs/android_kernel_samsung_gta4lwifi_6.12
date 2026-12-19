@@ -1,0 +1,51 @@
+diff --git a/src/android/camera_hal_manager.cpp b/src/android/camera_hal_manager.cpp
+--- a/src/android/camera_hal_manager.cpp
++++ b/src/android/camera_hal_manager.cpp
+@@ -7,8 +7,13 @@
+ 
+ #include "camera_hal_manager.h"
+ 
++#include <string>
++#include <sys/system_properties.h>
++
+ #include <libcamera/base/log.h>
+ 
++#include <libcamera/logging.h>
++
+ #include <libcamera/camera.h>
+ #include <libcamera/property_ids.h>
+ 
+@@ -46,6 +51,33 @@ CameraHalManager *CameraHalManager::instance()
+ 
+ int CameraHalManager::init()
+ {
++	/*
++	 * gta4lwifi: the camera provider's stderr goes nowhere. Allow logging
++	 * libcamera to a file for debugging inside apps, e.g.
++	 *   setprop vendor.camera.libcamera.logfile /data/vendor/camera/lc.log
++	 *   setprop vendor.camera.libcamera.loglevels "*:WARN,Agc:DEBUG"
++	 * and restart the camera provider.
++	 */
++	char logFile[PROP_VALUE_MAX] = {};
++	if (__system_property_get("vendor.camera.libcamera.logfile", logFile) > 0) {
++		logSetFile(logFile, false);
++		char levels[PROP_VALUE_MAX] = {};
++		if (__system_property_get("vendor.camera.libcamera.loglevels", levels) > 0) {
++			std::string spec(levels);
++			size_t pos = 0;
++			while (pos < spec.size()) {
++				size_t end = spec.find(',', pos);
++				if (end == std::string::npos)
++					end = spec.size();
++				const std::string item = spec.substr(pos, end - pos);
++				const size_t colon = item.rfind(':');
++				if (colon != std::string::npos && colon > 0)
++					logSetLevel(item.substr(0, colon).c_str(),
++						    item.substr(colon + 1).c_str());
++				pos = end + 1;
++			}
++		}
++	}
+ 	cameraManager_ = std::make_unique<CameraManager>();
+ 
+ 	/*
