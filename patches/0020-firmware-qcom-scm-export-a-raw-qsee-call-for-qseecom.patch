@@ -1,0 +1,60 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index 1da16bc..0567ad3 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -1840,6 +1840,43 @@ static int qcom_scm_qseecom_init(struct qcom_scm *scm)
+ /**
+  * qcom_scm_is_available() - Checks if SCM is available
+  */
++/**
++ * qcom_scm_qsee_call() - raw QSEE/TZ SCM call for the qseecom driver
++ * @cmd_id:  SMC function id as the BSP encodes it: owner in bits 29:24,
++ *           service in bits 15:8, command in bits 7:0
++ * @arginfo: argument descriptor (QCOM_SCM_ARGS layout)
++ * @args:    10 arguments
++ * @ret:     3 return values (output)
++ *
++ * gta4lwifi: the securemsm qseecom driver builds its own descriptors; this
++ * is the BSP qcom_scm_qseecom_call() on top of the mainline call path.
++ */
++int qcom_scm_qsee_call(u32 cmd_id, u32 arginfo, const u64 *args, u64 *ret)
++{
++	struct qcom_scm_desc desc = {
++		.svc = (cmd_id >> 8) & 0xff,
++		.cmd = cmd_id & 0xff,
++		.owner = (cmd_id >> 24) & 0x3f,
++		.arginfo = arginfo,
++	};
++	struct qcom_scm_res res = {};
++	int i, rc;
++
++	if (!__scm)
++		return -EPROBE_DEFER;
++
++	for (i = 0; i < MAX_QCOM_SCM_ARGS; i++)
++		desc.args[i] = args[i];
++
++	rc = qcom_scm_call(__scm->dev, &desc, &res);
++
++	for (i = 0; i < MAX_QCOM_SCM_RETS; i++)
++		ret[i] = res.result[i];
++
++	return rc;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qsee_call);
++
+ bool qcom_scm_is_available(void)
+ {
+ 	/* Paired with smp_store_release() in qcom_scm_probe */
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index 9f14976..b7ab465 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -60,6 +60,7 @@ enum qcom_scm_ice_cipher {
+ #define QCOM_SCM_PERM_RWX (QCOM_SCM_PERM_RW | QCOM_SCM_PERM_EXEC)
+ 
+ bool qcom_scm_is_available(void);
++int qcom_scm_qsee_call(u32 cmd_id, u32 arginfo, const u64 *args, u64 *ret);
+ 
+ int qcom_scm_set_cold_boot_addr(void *entry);
+ int qcom_scm_set_warm_boot_addr(void *entry);

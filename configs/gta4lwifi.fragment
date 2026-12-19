@@ -276,3 +276,8 @@ CONFIG_VIDEO_HI556=y
 # overwritten in the first 30 s of boot
 CONFIG_LOG_BUF_SHIFT=21
 CONFIG_LOG_CPU_MAX_BUF_SHIFT=13
+# Etapa 9: /dev/qseecom (securemsm qseecom, SHM bridge off) and /dev/ion
+# (legacy ION ABI on DMA-BUF heaps) for the vendor keymaster, gatekeeper
+# and qseecomd (patches 0020-0022)
+CONFIG_QSEECOM=y
+CONFIG_ION_COMPAT=y
