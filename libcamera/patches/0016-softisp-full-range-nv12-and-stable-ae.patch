@@ -1,0 +1,69 @@
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -44,7 +44,7 @@ public:
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 2;
++	static constexpr uint32_t kStatPerNumFrames = 3;
+ 
+ 	bool isValid() const { return sharedStats_.fd().isValid(); }
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -14,6 +14,35 @@
+ #if HAVE_SOFTISP_NV12
+ #include <libyuv/convert_from_argb.h>
++#include <libyuv/planar_functions.h>
+ #include <libyuv/scale.h>
++
++/*
++ * gta4lwifi: Android reads camera NV12 (preview and the JPEG encoder) as
++ * full-range BT.601 (JFIF). libyuv::ARGBToNV12 writes limited range
++ * (Y 16-235), which made pictures look grey, washed out and tinted.
++ * Convert to full-range J420 and interleave the chroma planes into NV12.
++ */
++static int argbToNV12Full(const uint8_t *argb, int argbStride,
++			  uint8_t *dstY, int dstStrideY,
++			  uint8_t *dstUV, int dstStrideUV,
++			  int width, int height)
++{
++	thread_local std::vector<uint8_t> u, v;
++	const int cw = (width + 1) / 2;
++	const int ch = (height + 1) / 2;
++	const size_t n = static_cast<size_t>(cw) * ch;
++	if (u.size() < n) {
++		u.resize(n);
++		v.resize(n);
++	}
++	int ret = libyuv::ARGBToJ420(argb, argbStride, dstY, dstStrideY,
++				     u.data(), cw, v.data(), cw, width, height);
++	if (ret)
++		return ret;
++	libyuv::MergeUVPlane(u.data(), cw, v.data(), cw, dstUV, dstStrideUV,
++			     cw, ch);
++	return 0;
++}
+ #endif
+ 
+ #include <algorithm>
+@@ -1189,7 +1218,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		if (window_.width == outSize_.width &&
+ 		    window_.height == outSize_.height &&
+ 		    zoom <= 1.005f) {
+-			libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
++			argbToNV12Full(rgbScratch_.data(), outputConfig_.stride,
+ 					   y, stride, uv, stride,
+ 					   outSize_.width, outSize_.height);
+ 		} else {
+@@ -1207,7 +1236,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 				nv12Scratch_.resize(nv12Needed);
+ 			uint8_t *sY = nv12Scratch_.data();
+ 			uint8_t *sUV = sY + winW * winH;
+-			libyuv::ARGBToNV12(rgbScratch_.data(), outputConfig_.stride,
++			argbToNV12Full(rgbScratch_.data(), outputConfig_.stride,
+ 					   sY, winW, sUV, winW, winW, winH);
+ 			unsigned int cropW = static_cast<unsigned int>(winW / zoom) & ~3u;
+ 			unsigned int cropH = static_cast<unsigned int>(winH / zoom) & ~3u;

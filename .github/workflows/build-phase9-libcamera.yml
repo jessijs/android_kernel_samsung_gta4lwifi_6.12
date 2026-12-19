@@ -147,6 +147,8 @@ jobs:
           mkdir -p stage$PREFIX/share/libcamera/ipa/softisp && cp libcamera/uncalibrated.yaml stage$PREFIX/share/libcamera/ipa/softisp/
           find stage -type f | sort | head -100
           tar -C stage -czf dist/libcamera-android.tar.gz . 2>/dev/null || true
+          # patched sources of the soft ISP / IPA, to write the next patches against
+          tar -C lcsrc -czf dist/libcamera-src-softisp.tar.gz src/ipa src/libcamera/software_isp src/android include/libcamera/internal/software_isp 2>/dev/null || true
           find stage -name '*.so*' -type f -exec $TC/bin/llvm-readelf -d {} \; 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' | sort | uniq -c | head -40
 
       - name: Upload
