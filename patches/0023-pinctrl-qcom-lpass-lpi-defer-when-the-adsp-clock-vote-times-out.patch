@@ -1,0 +1,19 @@
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+index 4c805ad..5890e65 100644
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+@@ -486,6 +486,14 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	ret = clk_bulk_prepare_enable(MAX_LPI_NUM_CLKS, pctrl->clks);
++	/*
++	 * gta4lwifi: the LPASS clocks are votes sent to the ADSP (q6afe). When
++	 * the ADSP AFE service is not up yet the vote times out; retry later
++	 * instead of leaving the sound card without its pins for this boot.
++	 */
++	if (ret == -ETIMEDOUT)
++		return dev_err_probe(dev, -EPROBE_DEFER,
++				     "LPASS clock vote timed out, retrying\n");
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Can't enable clocks\n");
+ 
