@@ -12,7 +12,7 @@ diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
  
  #include <drm/drm_drv.h>
  #include <drm/drm_crtc_helper.h>
-@@ -65,6 +69,102 @@
+@@ -65,6 +69,113 @@
  	.fb_destroy = msm_fbdev_fb_destroy,
  };
  
@@ -95,13 +95,24 @@ diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
 +		u8 *s = src + (size_t)y * w * bpp;
 +		u32 *d = (u32 *)(dst + (size_t)y * pitch);
 +
-+		/* the bootloader writes its warnings in the top band: drop it */
-+		if (y < h / 10) {
++		/*
++		 * Drop the bootloader warnings, keep the logo and the triangle
++		 * (panel is portrait, the logo is drawn rotated): the "Set
++		 * Warranty Bit" line in rows 0-299 and the red "not running
++		 * Samsung's official software" text in columns 920-1045.
++		 */
++		if (y < h * 3 / 20) {
 +			memset(d, 0, w * 4);
 +			continue;
 +		}
-+		for (x = 0; x < w; x++, s += bpp)
++		for (x = 0; x < w; x++, s += bpp) {
++			if (y >= h * 3 / 10 && y < h * 7 / 10 &&
++			    x >= w * 23 / 30 && x < w * 871 / 1000) {
++				d[x] = 0xff000000;
++				continue;
++			}
 +			d[x] = 0xff000000 | s[2] << 16 | s[1] << 8 | s[0];
++		}
 +	}
 +	memunmap(src);
 +	msm_fbdev_splash_res = res;
@@ -115,7 +126,7 @@ diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
  static int msm_fbdev_create(struct drm_fb_helper *helper,
  		struct drm_fb_helper_surface_size *sizes)
  {
-@@ -129,6 +229,9 @@
+@@ -129,6 +240,9 @@
  	fbi->fix.smem_start = paddr;
  	fbi->fix.smem_len = bo->size;
  
@@ -125,7 +136,7 @@ diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
  	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
  	DBG("allocated %dx%d fb", fb->width, fb->height);
  
-@@ -207,6 +310,10 @@
+@@ -207,6 +321,10 @@
  	if (ret)
  		goto err_drm_fb_helper_fini;
  
