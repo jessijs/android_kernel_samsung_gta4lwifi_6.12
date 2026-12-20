@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       ack_ref:
-        description: "ACK branch/tag/commit (kernel/common)"
-        default: "android16-6.12"
+        description: "ACK branch/tag/commit (kernel/common); empty = pinned commit"
+        default: ""
       clean:
         description: "Ignore ccache (full rebuild)"
         type: boolean
@@ -18,7 +18,8 @@ on:
 
 env:
   ACK_URL: https://android.googlesource.com/kernel/common
-  ACK_REF: ${{ github.event.inputs.ack_ref || 'android16-6.12' }}
+  # pinned android16-6.12 commit, so pushes and releases build the same base
+  ACK_REF: ${{ github.event.inputs.ack_ref || 'f95350d9befd69a37e0482000cbd75b0aec99835' }}
   KSUN_REF: v3.4.2
   ARCH: arm64
   LLVM: "1"
@@ -107,6 +108,12 @@ jobs:
           scripts/kconfig/merge_config.sh -m -O out out/.config ../overlay/configs/gta4lwifi.fragment
           make O=out olddefconfig
           ../overlay/scripts/check_config.sh out/.config ../overlay/configs/gta4lwifi.fragment
+          # release name: 6.12.x-sm6115-gta4lwifi-g<overlay commit>; without the
+          # ACK .git, setlocalversion adds no "+" for the patched tree
+          rm -rf .git
+          scripts/config --file out/.config --set-str LOCALVERSION "-sm6115-gta4lwifi-g${GITHUB_SHA::12}"
+          make O=out olddefconfig
+          make -s O=out kernelrelease
 
       - name: Build kernel + dtb
         run: |

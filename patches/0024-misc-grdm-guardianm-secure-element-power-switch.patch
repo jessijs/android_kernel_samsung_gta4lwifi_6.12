@@ -1,0 +1,154 @@
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -639,6 +639,7 @@
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/qseecom/Kconfig"
+ source "drivers/misc/ioncompat/Kconfig"
++source "drivers/misc/grdm/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+ source "drivers/misc/ti-st/Kconfig"
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -77,3 +77,4 @@
+ obj-$(CONFIG_PKVM_IOMMU_TEMPLATE)  += pkvm-iommu-temp/
+ obj-$(CONFIG_QSEECOM)		+= qseecom/
+ obj-$(CONFIG_ION_COMPAT)	+= ioncompat/
++obj-$(CONFIG_GRDM)		+= grdm/
+diff --git a/drivers/misc/grdm/Kconfig b/drivers/misc/grdm/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/misc/grdm/Kconfig
+@@ -0,0 +1,7 @@
++config GRDM
++	bool "Samsung GuardianM secure element power switch"
++	depends on OF && GPIOLIB
++	help
++	  /dev/grdm switches the supply of the Samsung GuardianM secure
++	  element; the vendor keymaster needs it before it talks to its
++	  trusted app.
+diff --git a/drivers/misc/grdm/Makefile b/drivers/misc/grdm/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/misc/grdm/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_GRDM) += grdm.o
+diff --git a/drivers/misc/grdm/grdm.c b/drivers/misc/grdm/grdm.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/misc/grdm/grdm.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung GuardianM (GRDM) secure element power switch.
++ *
++ * The secure element sits on a SPI bus owned by TrustZone; the normal world
++ * only switches its supply. The vendor keymaster opens /dev/grdm before it
++ * talks to the keymaster trusted app, which drives the SPI transfers. Based on
++ * the Samsung 4.19 driver (drivers/guardianm/grdm.c).
++ */
++
++#include <linux/fs.h>
++#include <linux/gpio/consumer.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++struct grdm_data {
++	struct gpio_desc *power;
++	struct miscdevice misc;
++	struct mutex lock;
++	bool opened;
++};
++
++static int grdm_open(struct inode *inode, struct file *filp)
++{
++	struct grdm_data *data = container_of(filp->private_data,
++					      struct grdm_data, misc);
++	int ret = 0;
++
++	mutex_lock(&data->lock);
++	if (data->opened) {
++		ret = -EBUSY;
++	} else {
++		data->opened = true;
++		gpiod_set_value_cansleep(data->power, 1);
++	}
++	mutex_unlock(&data->lock);
++	return ret;
++}
++
++static int grdm_release(struct inode *inode, struct file *filp)
++{
++	struct grdm_data *data = container_of(filp->private_data,
++					      struct grdm_data, misc);
++
++	mutex_lock(&data->lock);
++	data->opened = false;
++	gpiod_set_value_cansleep(data->power, 0);
++	mutex_unlock(&data->lock);
++	return 0;
++}
++
++static const struct file_operations grdm_fops = {
++	.owner = THIS_MODULE,
++	.open = grdm_open,
++	.release = grdm_release,
++	.llseek = noop_llseek,
++};
++
++static int grdm_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct grdm_data *data;
++
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	data->power = devm_gpiod_get(dev, "power", GPIOD_OUT_LOW);
++	if (IS_ERR(data->power))
++		return dev_err_probe(dev, PTR_ERR(data->power),
++				     "failed to get the power gpio\n");
++
++	mutex_init(&data->lock);
++	data->misc.minor = MISC_DYNAMIC_MINOR;
++	data->misc.name = "grdm";
++	data->misc.fops = &grdm_fops;
++	data->misc.parent = dev;
++	/* access is restricted by the vendor SELinux label guardianm_device */
++	data->misc.mode = 0666;
++	platform_set_drvdata(pdev, data);
++
++	return misc_register(&data->misc);
++}
++
++static void grdm_remove(struct platform_device *pdev)
++{
++	struct grdm_data *data = platform_get_drvdata(pdev);
++
++	misc_deregister(&data->misc);
++}
++
++static const struct of_device_id grdm_of_match[] = {
++	{ .compatible = "sec,guardianm" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, grdm_of_match);
++
++static struct platform_driver grdm_driver = {
++	.driver = {
++		.name = "grdm",
++		.of_match_table = grdm_of_match,
++	},
++	.probe = grdm_probe,
++	.remove = grdm_remove,
++};
++module_platform_driver(grdm_driver);
++
++MODULE_DESCRIPTION("Samsung GuardianM secure element power switch");
++MODULE_LICENSE("GPL");

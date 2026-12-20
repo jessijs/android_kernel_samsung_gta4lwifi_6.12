@@ -1,16 +1,15 @@
-# Kernel 6.12 SM-T500: onde parei (18/12/2026, Fase 10 em andamento)
+# Kernel 6.12 SM-T500: onde parei (20/12/2026, Fase 10 concluída)
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
-Branch atual: `6.12-phase10` (último commit `97ef329`). Fases 1 a 9 concluídas e mergeadas na `main` (PRs #1 a #10).
-ROM atual no tablet: **LineageOS 23.2 (Android 16)** com `vendor_board_ok.img` + patches in-place (`audio_hw_612` `ec9cdc3`, `audio_policy_configuration.xml`, `/vendor/build.prop` com `overlay=1 + UBWC + backpressure=0 + debug.stagefright.c2inputsurface=-1`, `libcamera v6` `97ef329` CI `50408506199` instalado in-place, `media_codecs.xml` sem encoders OMX 32-bit; backups em `C:\k612\los232\rc_baks\`). Backup completo da OneUI 9 salvo em `C:\k612\backup_oneui612_1712\`.
-Kernel gravado no tablet: `C:\k612\los232\out\boot_los232_612_p10j_v1.img` (SHA-256 `d10b1695…f57e5288`, CI `50345604037`).
-Imagem anterior boa: `C:\k612\los232\out\boot_los232_612_p10i_v1.img` (SHA-256 `f49f2642…c117f8de`, CI `50340796150`).
+Branch atual: `6.12-phase10`. Fases 1 a 10 concluídas (Fase 10 no PR para a `main`).
+ROM atual no tablet: **OneUI 9 (Android 17), somente 64 bits**, SELinux enforcing, KernelSU-Next.
+Kernel gravado: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (CI `50667936084`), boot de release com o cmdline de `configs/cmdline-release.txt` (sem log na tela).
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
-## Fase 10: onde parou 🟨
+## Fase 10: concluída 🟩
 
 - 🟩 10.0: log do kernel de 2 MiB, motivo do reset do PMIC impresso no boot (patch `0017`) e tablet acordado enquanto estiver ligado a uma porta de PC (patch `0004`). Commit `6958a28`.
-- 🟨 10.1 sono e energia:
+- 🟩 10.1 sono e energia:
   - 🟩 **Reinício dormindo, causa achada:** o driver `i2c-qcom-cci` (barramento das câmeras) deixava um clock ligado a cada despertar. Na `p9a_v1`, o teste acelerado reiniciou na 4ª suspensão com o driver ligado (uma rodada só) e fez 285 suspensões sem reiniciar com ele desligado.
   - 🟩 **Correção:** patch `0018` (commit `1037faa`, igual ao mainline). A `p10b_v1` fez 282 suspensões no teste acelerado sem reiniciar.
   - 🟩 **Queda do Android às 00h33 de 16/12 (não foi reinício do kernel):** o watchdog do Android disparou com o `ActivityManager` ocioso. No sono, os processadores entravam e saíam do modo de economia sem parar (366 mil vezes em 30 s) e o relógio monotônico continuava andando. Causa: os códigos PSCI dos clusters no `sm6115.dtsi` não batem com os do stock. Corrigidos no DTS do tablet (`0x41000023` e `0x41000043`). Na `p10c_v1`, o mesmo teste deu 1 sono contínuo, e o teste acelerado fez 296 suspensões sem reiniciar.
@@ -29,7 +28,7 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
   - 🟩 **Kernel `p10e_v1` (commit `5d58ed7`, CI `50176431011`, 0 warnings dtc):** adicionadas `cpu0_opp_table`/`cpu4_opp_table` com `interconnects` CPU→DDR (`RPM_ACTIVE_TAG`, copiando `ddr4-map` stock via `qcom-cpufreq-hw`, mantendo `1b8e300.pmu` como complemento) + piso ativo da GPU em `465 MHz` (faixa `465–950 MHz`, `suspended`/`0` em idle) + `opp-avg-kBps` e topo `7216000`. Validado: `dd bs=1M` a **`595 MB/s`** (`bs=64k` subiu `64–83 → 364 MB/s`), scroll no Configurações caiu para **`0,30%` jank / `p99 = 20 ms` / `+1` missed**.
   - 🟩 **Pilha gráfica `/vendor/build.prop` (editado in-place, backup em `rc_baks\vendor_build.prop.orig`):** `ro.vendor.hwc.use_overlay_planes=1` (`Composition efficiency` até `87,1%` em 1–2 camadas, 0 erros de commit), **UBWC ativado** (`vendor.minigbm.avoid_ubwc=false`, `vendor.gralloc.disable_ubwc=0`, `vendor.display.disable_rotator_ubwc=0`, modifier `0x500000000000001` ativo no DPU/GPU sem glitches; `RE Completion` caiu `11,25 → 6,61 ms`) e `debug.sf.enable_gl_backpressure=0`. Nas animações: `Launcher3` caiu de `34,9% → 12,5%` jank (`0` Missed Vsync, gaveta de apps `46 ms → 17 ms`), `SystemUI` `44,6% → 24,3%` (`p50 34 → 16 ms`), `Settings` `deq>5ms` zerou (`9 → 0`). *(Turnip `skiavkthreaded` testado e revertido: reporta Vulkan `1.0.354`, abaixo de `1.1.0` exigido pelo Android 16 RenderEngine.)*
   - 🟩 **Teste de sono sem cabo (18/12, `04:46 → 13:30`, `8h 44m 16s`, `p10h_v1`):** **0 reinícios**, **`116` suspends OK (`0` falhas de resume)**, bateria `100% → 98%` (`-2%` = **`0,23%/h`**; `charge_counter 7040 → 6913 mAh` = **`14,5 mA`** médios), dentro da meta `0,2–0,5%/h` (logs em `C:\k612\phase10\sleep_{baseline,after}_1812.txt`). Novo teste de sono na **`p10j_v1`** (com `dw9714` + USB wake IRQ 41, `2h 05min` fora do cabo, 18/12): **99,1% dormindo**, descarga **`31,9 mAh`** (~`15,3 mA` / `~0,22%/h`), 29 suspends OK, 0 reboots, e IRQ 41 (`pmi632-usbin-plugin`) acordou direto do `s2idle` ao plugar o cabo.
-- 🟨 **Etapa 9 — PIN/TrustZone (`qseecom`, depois da Etapa 8):** levantamento read-only concluído em 17/12 (sem alterações). Gatekeeper (`gatekeeper.mdfpp.so`) e Keymaster Samsung (`android.hardware.keymaster@4.0-service.samsung`, TA `skeymast`) usam `/dev/qseecom` (`libQSEEComAPI.so`), não `/dev/smcinvoke` (usado só por `ssgtzd`). `qseecomd` exige listeners RPMB (`librpmb.so`, `/dev/mmcblk0rpmb` já existe no 6.12), SSD, FS/SFS, GPFile, Time e OPS. O `qcom_qseecom` upstream do 6.12 é só in-kernel (`uefisecapp`), sem `/dev/qseecom` nem listeners; o port do 4.19 (`qseecom.c` ~9,9k linhas + headers ~1,2k) exige trocar ION→dma-buf/CMA, `msm_bus`→interconnect e `scm_call2`→`qcom_scm`/`qcom_tzmem`.
+- 🟩 **Etapa 9 — PIN/TrustZone (`qseecom`, depois da Etapa 8):** levantamento read-only concluído em 17/12 (sem alterações). Gatekeeper (`gatekeeper.mdfpp.so`) e Keymaster Samsung (`android.hardware.keymaster@4.0-service.samsung`, TA `skeymast`) usam `/dev/qseecom` (`libQSEEComAPI.so`), não `/dev/smcinvoke` (usado só por `ssgtzd`). `qseecomd` exige listeners RPMB (`librpmb.so`, `/dev/mmcblk0rpmb` já existe no 6.12), SSD, FS/SFS, GPFile, Time e OPS. O `qcom_qseecom` upstream do 6.12 é só in-kernel (`uefisecapp`), sem `/dev/qseecom` nem listeners; o port do 4.19 (`qseecom.c` ~9,9k linhas + headers ~1,2k) exige trocar ION→dma-buf/CMA, `msm_bus`→interconnect e `scm_call2`→`qcom_scm`/`qcom_tzmem`.
 - 🟨 10.4 câmera (Etapa 6):
   - 🟩 **6A (`p10g_v1`, commit `8fc1a18` + `libcamera` `f6ed483`/`d84c51c`, CI `50242847496`):** modo 2×2 binned `1632×1224 @ 30 FPS` + `GROUP_HOLD` (`0x0104`) no `s5k4h7`; HAL `libcamera` atualizado in-place no `/vendor` (0 inodes, backups em `rc_baks\`) corrigindo orientação (`90°`/`270°`), cores (`Awb` + `Ccm` em `uncalibrated.yaml`), ordem `0=Traseira`/`1=Frontal`, `DelayedControls` (`SIGABRT`), travamento de 5 s ao fechar/girar (`close 5260 → 21 ms`), modo Vídeo multi-stream (`PostProcessorYuv`) e compensação AE EV `[-12, 12]`. Gravação de vídeo funcional com encoders `OMX.qcom` 32-bit desativados in-place em `/vendor/etc/media_codecs.xml` + `debug.stagefright.c2inputsurface=-1` persistido no `/vendor/build.prop` *(pendência menor: compilar `mapper@4.0-impl.so` 32-bit para miniaturas no `mediaserver`)*.
   - 🟨 **6B (foco traseiro VCM `dw9714` + `libcamera` patches `0012`–`0015`):**
@@ -43,21 +42,19 @@ Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` n
       - Confirmar com o Joao no Aperture as cores e velocidade do EV no `v6`.
       - **Resolução da foto salva (`1600×1200` traseira / `1280×960` frontal):** o patch `0002` encoda o JPEG a partir do único stream de Preview do SoftISP para manter 30 FPS no preview (em CPU SoftISP, `3256×2448` na traseira roda a ~6 FPS e `2584×1944` na frontal a ~12 FPS). Se quiser fotos salvas em 8 MP / 5 MP reais, será preciso um caminho dedicado de captura em alta resolução ao disparar o obturador (ou reconfiguração temporária).
   - ⬜ **6C:** detecção no boot da câmera frontal (`Hi-556` `0x28` vs `S5K5E9` `0x559b`).
-- ⬜ 10.5 KernelSU-Next, renomeação do kernel (série `Aether`, build `jessi`) e depois SELinux enforcing.
-- ⬜ 10.6 pacote portável (boot + dtbo + script com as mudanças do vendor), que sirva também no vendor da LineageOS 23.2. Fixar o commit do kernel base: hoje o CI sempre pega o mais novo do `android16-6.12`.
+- 🟩 10.5 KernelSU-Next v3.4.2 embutido; kernel com nome `6.12.97-sm6115-gta4lwifi-g<commit>`; SELinux enforcing na OneUI 9 com todos os HALs do vendor em enforcing, menos o provider da câmera (`tools/selinux/vendor_enforcing_rules.cil`).
+- 🟩 10.6 commit do ACK fixado no CI (`f95350d9`), boot de release (`tools/release/mk_release_boot.py`: sem `permissive`, sem `k612.adb`, sem a pausa de 5 s do probe-init e sem log na tela) e PIN que sobrevive ao reinício (driver `grdm`, patch `0024`).
+- ⬜ Para depois: câmera em enforcing, gravação de vídeo lenta (ISP por software), detecção da câmera frontal S5K5E9.
 
-### Próximo passo, na ordem
-1. **Etapa 6B (validação rápida do `v6` já instalado):** conferir no Aperture cores + velocidade do EV do `v6` (`97ef329`), e decidir se vamos implementar captura JPEG em resolução máxima (8 MP / 5 MP) agora ou seguir para 6C.
-2. **Etapa 6C:** detecção no boot da câmera frontal (`Hi-556` vs `S5K5E9`, decodificando `C:\k612\phase9\vendor_cam\com.qti.sensormodule.lce_s5k5e9yx04.bin`). *(Opcional: `mapper@4.0` 32-bit para miniaturas de vídeo no `mediaserver`.)*
-3. **Etapa 9 — PIN/TrustZone (`qseecom`):** port do `/dev/qseecom` do 4.19 para `gatekeeper` + `keymaster` via TZ.
-4. **Etapa 7 (10.5–10.6):** KernelSU-Next, renomear kernel (`Aether` / `jessi`), SELinux enforcing (por último), fixar commit base do ACK no CI e pacote portável final.
+### Próximo passo
+1. Uso normal por alguns dias na OneUI 9 (reinícios, som, vídeo).
+2. Câmera: provider em enforcing e gravação de vídeo.
 
 Ferramentas em `C:\k612\phase10`: `flashtest.ps1` (grava e confere o boot), `stress_run.ps1 -Tag <tag> -Cycles 300` (teste acelerado de sono), `start_soak.sh` e `collect_soak.ps1` (teste longo), `install_lc15_inplace.sh` (instalou `ci_libcamera_v6` in-place no `/vendor`).
 
 ### Outras ROMs no 6.12 (só no PC, nada gravado nem testado)
 - LineageOS 23.2: imagens em `C:\k612\los232\out` (boot, vendor, odm e product), instruções em `C:\k612\los232\LEIA_ME.md`.
 - OneUI 9: vendor em `C:\k612\oneui612\out\vendor_oneui_612.img`, instruções em `C:\k612\oneui612\LEIA_ME.md`, plano em `C:\k612\PLANO_VENDOR_ONEUI.md`. Backup completo da OneUI 9 funcional em `C:\k612\backup_oneui612_1712\`.
-- As duas têm `ro.adb.secure=0` e adb ligado desde o boot: tirar antes de qualquer versão pública.
 
 ### Regras
 - Nada de gravar, commit, push, PR ou merge sem o ok do Joao. Avisar no chat antes de cada reinício.
@@ -104,7 +101,7 @@ Ferramentas em `C:\k612\phase10`: `flashtest.ps1` (grava e confere o boot), `str
 - ⬜ Capacidade real da bateria (a do tablet não é OEM): medir um ciclo completo e ajustar o `charge_full` se for menor que 7040 mAh.
 - ⬜ Tela preta uma única vez no 1º boot da `p6c_v3` (luz acesa, sem imagem), nunca mais repetiu. Logs em `C:\k612\phase6\v3_blackscreen`.
 - ⬜ HAL `android.hardware.thermal.IThermal` não declarado no VINTF (a proteção térmica do kernel funciona; só a API térmica do Android fica sem HAL).
-- ⬜ KernelSU-Next: ainda não integrado (`CONFIG_KPROBES=y` já ligado).
+- 🟩 KernelSU-Next v3.4.2 integrado (20/12).
 - 🟨 EROFS: `CONFIG_EROFS_FS=y` já está no kernel; `/vendor`, `/product` e `/odm` continuam ext4.
 
 ## Pontos de atenção

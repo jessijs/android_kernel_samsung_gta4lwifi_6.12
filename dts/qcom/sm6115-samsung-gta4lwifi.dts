@@ -44,6 +44,17 @@
 	qcom,board-id = <0 0>;
 
 	/*
+	 * Samsung GuardianM secure element: the SPI bus belongs to TrustZone,
+	 * the normal world only switches its supply (stock: sec,gpio_power
+	 * gpio112). The vendor keymaster opens /dev/grdm before it configures
+	 * the keymaster trusted app.
+	 */
+	guardianm {
+		compatible = "sec,guardianm";
+		power-gpios = <&tlmm 112 GPIO_ACTIVE_HIGH>;
+	};
+
+	/*
 	 * Phase 9: camera rails. The T500 has no PM8008 (nothing answers at
 	 * 0x08); the stock overlay also lists GPIO enables for slot 0:
 	 * vana gpio26, vio gpio83, vdig gpio93. Assumed to be load switches

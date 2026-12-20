@@ -1,4 +1,3 @@
 androidboot.boot_devices = "soc/4744000.sdhci"
 androidboot.bootdevice = "4744000.sdhci"
 androidboot.hardware = "qcom"
-androidboot.selinux = "permissive"
