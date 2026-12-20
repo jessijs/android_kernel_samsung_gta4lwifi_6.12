@@ -201,6 +201,11 @@ jobs:
     container:
       image: registry.freedesktop.org/drm-hwcomposer/drm-hwcomposer/ubuntu/x86_64_aospless:20260805--aec7a6ce7bb38902c70641526f6611e27141784a
     steps:
+      - name: Checkout repository (drm_hwcomposer patches)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
       - name: Inspect aospless_arm64 environment
         run: |
           ls -la /aospless_arm64
@@ -213,6 +218,11 @@ jobs:
           # LineageOS renamed hwc3-drm.{rc,xml} -> hwc3-drm-upstream.{rc,xml}; mirror for meson.build
           [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.rc" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.rc"
           [ -f "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml" ] || cp "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm-upstream.xml" "$GITHUB_WORKSPACE/drm_hwcomposer/hwc3/hwc3-drm.xml"
+          for p in "$GITHUB_WORKSPACE"/repo/drm_hwcomposer/patches/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Applying $(basename "$p")"
+            git -C "$GITHUB_WORKSPACE/drm_hwcomposer" apply --verbose "$p"
+          done
           rm -rf /aospless_arm64/src
           ln -s "$GITHUB_WORKSPACE/drm_hwcomposer" /aospless_arm64/src
           make -C /aospless_arm64 install STD=gnu++23
