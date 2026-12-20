@@ -18,6 +18,7 @@ diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
  obj-$(CONFIG_ION_COMPAT)	+= ioncompat/
 +obj-$(CONFIG_GRDM)		+= grdm/
 diff --git a/drivers/misc/grdm/Kconfig b/drivers/misc/grdm/Kconfig
+new file mode 100644
 --- /dev/null
 +++ b/drivers/misc/grdm/Kconfig
 @@ -0,0 +1,7 @@
@@ -29,11 +30,13 @@ diff --git a/drivers/misc/grdm/Kconfig b/drivers/misc/grdm/Kconfig
 +	  element; the vendor keymaster needs it before it talks to its
 +	  trusted app.
 diff --git a/drivers/misc/grdm/Makefile b/drivers/misc/grdm/Makefile
+new file mode 100644
 --- /dev/null
 +++ b/drivers/misc/grdm/Makefile
 @@ -0,0 +1 @@
 +obj-$(CONFIG_GRDM) += grdm.o
 diff --git a/drivers/misc/grdm/grdm.c b/drivers/misc/grdm/grdm.c
+new file mode 100644
 --- /dev/null
 +++ b/drivers/misc/grdm/grdm.c
 @@ -0,0 +1,112 @@
