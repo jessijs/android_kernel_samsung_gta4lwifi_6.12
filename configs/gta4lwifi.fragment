@@ -284,3 +284,6 @@ CONFIG_ION_COMPAT=y
 
 # Etapa 7 (10.5): KernelSU-Next root for debugging (pinned in build.yml)
 CONFIG_KSU=y
+
+# Etapa 9: /dev/grdm for the Samsung TrustZone keymaster (patch 0024)
+CONFIG_GRDM=y
