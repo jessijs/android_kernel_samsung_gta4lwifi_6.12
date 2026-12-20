@@ -281,3 +281,6 @@ CONFIG_LOG_CPU_MAX_BUF_SHIFT=13
 # and qseecomd (patches 0020-0022)
 CONFIG_QSEECOM=y
 CONFIG_ION_COMPAT=y
+
+# Etapa 7 (10.5): KernelSU-Next root for debugging (pinned in build.yml)
+CONFIG_KSU=y
