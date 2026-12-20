@@ -122,13 +122,20 @@ class BluetoothHci : public BnBluetoothHci {
   public:
     ScopedAStatus initialize(const std::shared_ptr<IBluetoothHciCallbacks>& cb) override {
         LOGI("initialize");
-        std::lock_guard<std::mutex> lk(mLock);
         if (!cb) return ScopedAStatus::fromExceptionCode(EX_NULL_POINTER);
-        if (mFd >= 0) {
-            LOGE("already initialized");
-            cb->initializationComplete(Status::ALREADY_INITIALIZED);
-            return ScopedAStatus::ok();
+        bool stale;
+        {
+            std::lock_guard<std::mutex> lk(mLock);
+            stale = mFd >= 0;
         }
+        // A client that died (e.g. the Bluetooth app restarted along with
+        // system_server) never calls close(). Drop its session instead of
+        // answering ALREADY_INITIALIZED forever, which crash-loops the stack.
+        if (stale) {
+            LOGI("previous session still open, closing it");
+            close();
+        }
+        std::lock_guard<std::mutex> lk(mLock);
         mCb = cb;
         // Opening hci0 makes hci_qca download the firmware (~1.5 s), do it off-binder.
         std::thread([this, cb] {
