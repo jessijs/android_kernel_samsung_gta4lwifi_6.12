@@ -1,0 +1,138 @@
+diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
+--- a/drivers/gpu/drm/msm/msm_fbdev.c
++++ b/drivers/gpu/drm/msm/msm_fbdev.c
+@@ -5,6 +5,10 @@
+  */
+ 
+ #include <linux/fb.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/sysfs.h>
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_crtc_helper.h>
+@@ -65,6 +69,102 @@
+ 	.fb_destroy = msm_fbdev_fb_destroy,
+ };
+ 
++
++/*
++ * Keep the bootloader logo on screen. The bootloader leaves its splash in the
++ * reserved "cont_splash_region"; msm resets the display when it probes, so
++ * without this the panel stays black until userspace draws. Copy the splash
++ * into the fbdev buffer (packed 24 bpp or 32 bpp, guessed from the pixels)
++ * and show it.
++ */
++static bool msm_fbdev_splash;
++static struct resource msm_fbdev_splash_res;
++
++/* /sys/kernel/bootloader_splash (root only): the raw splash, to save it */
++static ssize_t msm_fbdev_splash_read(struct file *f, struct kobject *kobj,
++				     struct bin_attribute *attr, char *buf,
++				     loff_t off, size_t count)
++{
++	resource_size_t size = resource_size(&msm_fbdev_splash_res);
++	void *src;
++
++	if (off >= size)
++		return 0;
++	count = min_t(size_t, count, size - off);
++	src = memremap(msm_fbdev_splash_res.start + off, count, MEMREMAP_WC);
++	if (!src)
++		return -ENOMEM;
++	memcpy(buf, src, count);
++	memunmap(src);
++	return count;
++}
++
++static struct bin_attribute msm_fbdev_splash_attr = {
++	.attr = { .name = "bootloader_splash", .mode = 0400 },
++	.read = msm_fbdev_splash_read,
++};
++
++static bool msm_fbdev_copy_splash(struct fb_info *fbi, struct drm_framebuffer *fb)
++{
++	struct device_node *rm, *np;
++	struct resource res;
++	u32 w = fb->width, h = fb->height, pitch = fb->pitches[0];
++	u32 x, y, bpp = 3, same = 0, total = 0;
++	u8 *src, *dst = fbi->screen_buffer;
++	u8 common;
++	int ret;
++
++	rm = of_find_node_by_path("/reserved-memory");
++	if (!rm)
++		return false;
++	for_each_child_of_node(rm, np)
++		if (of_node_name_prefix(np, "cont_splash_region"))
++			break;
++	of_node_put(rm);
++	if (!np)
++		return false;
++	ret = of_address_to_resource(np, 0, &res);
++	of_node_put(np);
++	if (ret)
++		return false;
++	if (resource_size(&res) < (resource_size_t)w * h * 3)
++		return false;
++
++	src = memremap(res.start, resource_size(&res), MEMREMAP_WC);
++	if (!src)
++		return false;
++
++	if (resource_size(&res) >= (resource_size_t)w * h * 4) {
++		/* 32 bpp: the 4th byte of each pixel is constant */
++		common = src[(size_t)w * 4 * (h / 2) + 3];
++		for (y = h / 3; y < 2 * h / 3; y += 8)
++			for (x = 0; x < w; x += 4, total++)
++				same += src[((size_t)y * w + x) * 4 + 3] == common;
++		if (same * 100 >= total * 99)
++			bpp = 4;
++	}
++
++	for (y = 0; y < h; y++) {
++		u8 *s = src + (size_t)y * w * bpp;
++		u32 *d = (u32 *)(dst + (size_t)y * pitch);
++
++		/* the bootloader writes its warnings in the top band: drop it */
++		if (y < h / 10) {
++			memset(d, 0, w * 4);
++			continue;
++		}
++		for (x = 0; x < w; x++, s += bpp)
++			d[x] = 0xff000000 | s[2] << 16 | s[1] << 8 | s[0];
++	}
++	memunmap(src);
++	msm_fbdev_splash_res = res;
++	msm_fbdev_splash_attr.size = resource_size(&res);
++	if (sysfs_create_bin_file(kernel_kobj, &msm_fbdev_splash_attr))
++		pr_warn("msm_fbdev: no /sys/kernel/bootloader_splash\n");
++	pr_info("msm_fbdev: bootloader splash kept (%ux%u, %u bpp)\n", w, h, bpp * 8);
++	return true;
++}
++
+ static int msm_fbdev_create(struct drm_fb_helper *helper,
+ 		struct drm_fb_helper_surface_size *sizes)
+ {
+@@ -129,6 +229,9 @@
+ 	fbi->fix.smem_start = paddr;
+ 	fbi->fix.smem_len = bo->size;
+ 
++	if (format == DRM_FORMAT_XRGB8888 && msm_fbdev_copy_splash(fbi, fb))
++		msm_fbdev_splash = true;
++
+ 	DBG("par=%p, %dx%d", fbi->par, fbi->var.xres, fbi->var.yres);
+ 	DBG("allocated %dx%d fb", fb->width, fb->height);
+ 
+@@ -207,6 +310,10 @@
+ 	if (ret)
+ 		goto err_drm_fb_helper_fini;
+ 
++	/* no fbcon on the panel: show the copied splash ourselves */
++	if (msm_fbdev_splash)
++		drm_fb_helper_restore_fbdev_mode_unlocked(fb_helper);
++
+ 	return 0;
+ 
+ err_drm_fb_helper_fini:
