@@ -93,10 +93,20 @@ jobs:
           ninja -C build install
           ls -la "$HOME/sysroot/lib/" "$HOME/sysroot/lib/pkgconfig/"
 
+      - name: Checkout repository (Mesa patches)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
       - name: Clone Mesa (LineageOS 24.0)
         run: |
           git clone --depth=1 --branch lineage-24.0 https://github.com/LineageOS/android_external_mesa.git mesa
           echo "Mesa version: $(cat mesa/VERSION)"
+          for p in "$GITHUB_WORKSPACE"/repo/mesa/patches/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Applying $(basename "$p")"
+            git -C mesa apply --verbose "$p"
+          done
 
       - name: Build Mesa3D Freedreno + Turnip (Android ARM64)
         run: |
