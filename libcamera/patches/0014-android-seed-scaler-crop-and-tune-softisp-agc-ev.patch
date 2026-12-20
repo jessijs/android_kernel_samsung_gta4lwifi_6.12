@@ -1,0 +1,111 @@
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 55187092..1801eccb 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -44,7 +44,7 @@ public:
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 4;
++	static constexpr uint32_t kStatPerNumFrames = 3;
+ 
+ 	bool isValid() const { return sharedStats_.fd().isValid(); }
+ 
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 26e10ffb..20481675 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -1542,7 +1542,7 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	 * CameraMetadata is capable of resizing the container on the fly, if
+ 	 * adding a new entry will exceed its capacity.
+ 	 */
+-	auto requestTemplate = std::make_unique<CameraMetadata>(22, 38);
++	auto requestTemplate = std::make_unique<CameraMetadata>(24, 56);
+ 	if (!requestTemplate->isValid()) {
+ 		return nullptr;
+ 	}
+@@ -1633,6 +1633,17 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_CONTROL_CAPTURE_INTENT,
+ 				  captureIntent);
+ 
++	/*
++	 * gta4lwifi: Android 11+ CameraService ZoomRatioMapper only translates
++	 * ANDROID_CONTROL_ZOOM_RATIO into ANDROID_SCALER_CROP_REGION when the
++	 * request carries ANDROID_SCALER_CROP_REGION; seed it with active array.
++	 */
++	if (staticMetadata_->getEntry(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, &entry) &&
++	    entry.count == 4) {
++		requestTemplate->addEntry(ANDROID_SCALER_CROP_REGION,
++					  entry.data.i32, 4);
++	}
++
+ 	return requestTemplate;
+ }
+ 
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index 36504796..a4f8ef71 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -607,8 +607,11 @@ double AgcMeanLuminance::constraintClampGain(const Params &params, double gain)
+ 
+ 		double target = constraint.yTarget.eval(
+ 			constraint.yTarget.domain().clamp(lux));
+-		double newGain = target * params.yHist.bins() /
+-				 params.yHist.interQuantileMean(constraint.qLo, constraint.qHi);
++		target = std::clamp(target * params.exposureCompensation,
++				    0.02, kMaxRelativeLuminanceTarget);
++		double iqm = std::max(params.yHist.interQuantileMean(constraint.qLo, constraint.qHi),
++				      0.5);
++		double newGain = target * params.yHist.bins() / iqm;
+ 
+ 		if (constraint.bound == AgcConstraint::Bound::Lower &&
+ 		    newGain > gain) {
+@@ -686,7 +689,7 @@ double AgcMeanLuminance::effectiveYTarget(double lux, double exposureCompensatio
+  */
+ utils::Duration AgcMeanLuminance::filterExposure(utils::Duration exposureValue)
+ {
+-	double speed = 0.2;
++	double speed = 0.45;
+ 
+ 	/* Adapt instantly if we are in startup phase. */
+ 	if (frameCount_ < kNumStartupFrames)
+@@ -779,13 +782,11 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 	}
+ 
+ 	/*
+-	 * gta4lwifi: ignore blank/all-zero frames (common right after streamon
+-	 * or mode switches), otherwise estimateInitialGain() multiplies by 1e8
+-	 * during startup (speed=1.0) and pins filteredExposure_ at max for
+-	 * hundreds of frames.
++	 * gta4lwifi: ignore empty histograms and bound per-step gain so blank
++	 * startup frames cannot overflow filteredExposure_, without stalling
++	 * dim scenes where pixels sit in bin 0.
+ 	 */
+-	const double baseY = params.traits.estimateLuminance(1.0);
+-	if (params.yHist.total() == 0 || (frameCount_ < 5 && baseY < 1e-4)) {
++	if (params.yHist.total() == 0) {
+ 		utils::Duration fallback =
+ 			filteredExposure_ > 0s
+ 				? filteredExposure_
+@@ -795,7 +796,7 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
+ 
+ 	double gain = estimateInitialGain(params.traits, yTarget);
+ 	gain = constraintClampGain(params, gain);
+-	gain = std::clamp(gain, 0.05, 8.0);
++	gain = std::clamp(gain, 0.25, 4.0);
+ 
+ 	/*
+ 	 * We don't check whether we're already close to the target, because
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index ea234bc2..bf4d2d62 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -36,7 +36,7 @@ public:
+ 		double sum = 0;
+ 
+ 		for (size_t i = 0; i < yHist_.bins(); i++)
+-			sum += std::min<double>(yHist_.bins(), i * gain) * yHist_[i];
++			sum += std::min<double>(yHist_.bins(), (i + 0.5) * gain) * yHist_[i];
+ 
+ 		return sum / yHist_.total() / yHist_.bins();
+ 	}

@@ -1,0 +1,47 @@
+From: jessijs
+Subject: [PATCH] power: reset: qcom-pon: print the PMIC reset reasons at boot
+
+The tablet sometimes restarts on its own around sleep with no panic in
+pstore. Dump the gen2 PON reason block (0xc0..0xcf: PON, warm reset, POFF,
+fault and S3 reset reasons) and the soft reboot spare once at probe, so
+every boot says whether the SoC dropped PS_HOLD or the PMIC cut the power.
+
+---
+--- a/drivers/power/reset/qcom-pon.c	2026-12-14 23:25:35.869447981 -0300
++++ b/drivers/power/reset/qcom-pon.c	2026-12-14 23:25:35.897388480 -0300
+@@ -44,6 +44,25 @@
+ 	return ret;
+ }
+ 
++/*
++ * Print the raw PON/POFF/fault reason block of a gen2 PON once at boot, so
++ * a reset that came from the PMIC (S2/S3 reset, UVLO, OTST, watchdog) can
++ * be told apart from a software reboot after the fact.
++ */
++static void pm8916_pon_log_reasons(struct pm8916_pon *pon)
++{
++	u8 regs[16];
++	unsigned int spare;
++
++	if (regmap_bulk_read(pon->regmap, pon->baseaddr + 0xc0, regs,
++			     sizeof(regs)))
++		return;
++	if (regmap_read(pon->regmap, pon->baseaddr + PON_SOFT_RB_SPARE, &spare))
++		spare = 0;
++	dev_info(pon->dev, "reason regs c0..cf: %*ph spare: %02x\n",
++		 (int)sizeof(regs), regs, spare);
++}
++
+ static int pm8916_pon_probe(struct platform_device *pdev)
+ {
+ 	struct pm8916_pon *pon;
+@@ -69,6 +88,9 @@
+ 
+ 	reason_shift = (long)of_device_get_match_data(&pdev->dev);
+ 
++	if (reason_shift == GEN2_REASON_SHIFT)
++		pm8916_pon_log_reasons(pon);
++
+ 	if (reason_shift != NO_REASON_SHIFT) {
+ 		pon->reboot_mode.dev = &pdev->dev;
+ 		pon->reason_shift = reason_shift;

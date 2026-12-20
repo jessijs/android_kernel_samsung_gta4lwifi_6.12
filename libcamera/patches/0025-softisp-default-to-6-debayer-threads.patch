@@ -1,0 +1,17 @@
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 3e25204..d64f20e 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -178,7 +178,11 @@ private:
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+ 	static constexpr unsigned int kMaxThreads = 8;
+-	static constexpr unsigned int kDefaultThreads = 4;
++	/*
++	 * gta4lwifi: 6 threads on the 8-core SM6115 cut a full-resolution
++	 * (8 MP) frame from ~83 to ~58 ms and leave two cores for the UI.
++	 */
++	static constexpr unsigned int kDefaultThreads = 6;
+ 
+ 	unsigned int workPending_ LIBCAMERA_TSA_GUARDED_BY(workPendingMutex_);
+ 	Mutex workPendingMutex_;

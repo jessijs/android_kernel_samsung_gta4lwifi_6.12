@@ -31,8 +31,8 @@ call power_supply_changed().
 ---
  drivers/power/supply/Kconfig           |  12 +
  drivers/power/supply/Makefile          |   1 +
- drivers/power/supply/pmi632_chg_lite.c | 858 +++++++++++++++++++++++++
- 3 files changed, 871 insertions(+)
+ drivers/power/supply/pmi632_chg_lite.c | 933 +++++++++++++++++++++++++
+ 3 files changed, 927 insertions(+)
  create mode 100644 drivers/power/supply/pmi632_chg_lite.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -74,7 +74,7 @@ new file mode 100644
 index 0000000..8b2d020
 --- /dev/null
 +++ b/drivers/power/supply/pmi632_chg_lite.c
-@@ -0,0 +1,858 @@
+@@ -0,0 +1,933 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Read-only status driver for the Qualcomm PMI632 SMB5 charger and battery
@@ -112,11 +112,13 @@ index 0000000..8b2d020
 +#include <linux/ktime.h>
 +#include <linux/math64.h>
 +#include <linux/module.h>
++#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
 +#include <linux/unaligned.h>
++#include <linux/usb/gadget.h>
 +#include <linux/workqueue.h>
 +
 +#define CHGR_BASE			0x1000
@@ -215,6 +217,10 @@ index 0000000..8b2d020
 +	/* wall charger input current limit */
 +	bool dcp_hc;
 +	unsigned int icl_cfg_saved, icl_opts_saved;
++	/* stay awake while a PC/host port (SDP/CDP) is connected */
++	struct mutex wake_lock;
++	bool pc_awake;
++	unsigned int enum_polls;
 +	int sdam_soc;			/* last SOC written to SDAM */
 +	int ntc_mv;			/* last battery NTC reading */
 +	bool ntc_warned;
@@ -591,6 +597,8 @@ index 0000000..8b2d020
 +			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
 +		else if (stat & CDP_CHARGER_BIT)
 +			val->intval = POWER_SUPPLY_USB_TYPE_CDP;
++		else if (usb_udc_any_configured())
++			val->intval = POWER_SUPPLY_USB_TYPE_SDP;
 +		else if (stat & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT | FLOAT_CHARGER_BIT))
 +			val->intval = POWER_SUPPLY_USB_TYPE_DCP;
 +		else if (stat & OCP_CHARGER_BIT)
@@ -747,12 +755,46 @@ index 0000000..8b2d020
 +static void pmi632_update_icl(struct pmi632_chg *chg, int online)
 +{
 +	unsigned int apsd;
-+	bool dcp = false;
++	bool dcp = false, pc = false;
 +	int rc;
 +
-+	if (online && !pmi632_read(chg, APSD_RESULT_STATUS, &apsd))
-+		dcp = !(apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) &&
-+		      (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
++	if (online) {
++		bool udc_host = usb_udc_any_configured();
++
++		if (!pmi632_read(chg, APSD_RESULT_STATUS, &apsd)) {
++			pc = (apsd & (SDP_CHARGER_BIT | CDP_CHARGER_BIT)) || udc_host;
++			dcp = !pc && (apsd & (DCP_CHARGER_BIT | QC_2P0_BIT | QC_3P0_BIT));
++		} else {
++			pc = udc_host;
++		}
++	}
++
++	/*
++	 * Like the stock kernel, do not suspend while plugged into a PC: the
++	 * USB controller loses the link in system suspend, so the host sees
++	 * the tablet disconnect and reconnect every time it sleeps.
++	 */
++	mutex_lock(&chg->wake_lock);
++	if (pc != chg->pc_awake) {
++		if (pc) {
++			pm_stay_awake(chg->dev);
++			chg->enum_polls = 0;
++		} else {
++			pm_relax(chg->dev);
++		}
++		chg->pc_awake = pc;
++		mutex_unlock(&chg->wake_lock);
++		if (chg->usb_psy)
++			power_supply_changed(chg->usb_psy);
++		dev_info(chg->dev, "PC port %s\n",
++			 pc ? "connected, staying awake" : "gone");
++	} else {
++		if (!online && !chg->pc_awake) {
++			chg->enum_polls = 0;
++			pm_relax(chg->dev);
++		}
++		mutex_unlock(&chg->wake_lock);
++	}
 +
 +	if (dcp == chg->dcp_hc)
 +		return;
@@ -788,6 +830,7 @@ index 0000000..8b2d020
 +static void pmi632_work(struct work_struct *work)
 +{
 +	struct pmi632_chg *chg = container_of(work, struct pmi632_chg, work.work);
++	unsigned int delay_ms = POLL_MS;
 +	int online, status, cap;
 +
 +	pmi632_pet_wdog(chg);
@@ -804,16 +847,45 @@ index 0000000..8b2d020
 +	if (online != chg->last_online || status != chg->last_status ||
 +	    cap != chg->last_capacity)
 +		power_supply_changed(chg->bat_psy);
++
++	mutex_lock(&chg->wake_lock);
++	if (online && chg->last_online == 0 && !chg->pc_awake && !chg->enum_polls) {
++		chg->enum_polls = 6;
++		pm_wakeup_event(chg->dev, 6000);
++	}
++	if (online && !chg->pc_awake && chg->enum_polls) {
++		chg->enum_polls--;
++		delay_ms = 1000;
++	}
++	mutex_unlock(&chg->wake_lock);
++
 +	chg->last_online = online;
 +	chg->last_status = status;
 +	chg->last_capacity = cap;
 +
-+	schedule_delayed_work(&chg->work, msecs_to_jiffies(POLL_MS));
++	schedule_delayed_work(&chg->work, msecs_to_jiffies(delay_ms));
 +}
 +
 +static irqreturn_t pmi632_usbin_irq(int irq, void *data)
 +{
 +	struct pmi632_chg *chg = data;
++
++	/*
++	 * Hold a short wakeup lease on plug-in so dwc3 and the host can
++	 * finish USB enumeration before s2idle suspends the controller again.
++	 * On unplug, hold just enough time for pmi632_work() to run and relax.
++	 */
++	mutex_lock(&chg->wake_lock);
++	if (pmi632_usb_online(chg)) {
++		chg->enum_polls = 8;
++		if (!chg->pc_awake)
++			pm_wakeup_event(chg->dev, 8000);
++	} else {
++		chg->enum_polls = 0;
++		if (!chg->pc_awake)
++			pm_wakeup_event(chg->dev, 1500);
++	}
++	mutex_unlock(&chg->wake_lock);
 +
 +	/* let the power path settle, then report */
 +	mod_delayed_work(system_wq, &chg->work, msecs_to_jiffies(500));
@@ -838,6 +910,7 @@ index 0000000..8b2d020
 +	if (!chg)
 +		return -ENOMEM;
 +	chg->dev = dev;
++	mutex_init(&chg->wake_lock);
 +	chg->last_online = chg->last_status = chg->last_capacity = -1;
 +
 +	chg->regmap = dev_get_regmap(dev->parent, NULL);
@@ -892,6 +965,8 @@ index 0000000..8b2d020
 +	if (rc)
 +		return rc;
 +
++	device_init_wakeup(dev, true);
++
 +	irq = platform_get_irq_byname_optional(pdev, "usbin-plugin");
 +	if (irq > 0) {
 +		rc = devm_request_threaded_irq(dev, irq, NULL, pmi632_usbin_irq,
@@ -899,7 +974,7 @@ index 0000000..8b2d020
 +		if (rc)
 +			dev_warn(dev, "usbin-plugin irq: %d, polling only\n", rc);
 +		else
-+			device_init_wakeup(dev, true);
++			enable_irq_wake(irq);
 +	}
 +
 +	irq = platform_get_irq_byname_optional(pdev, "wdog-bark");

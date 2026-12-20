@@ -79,6 +79,19 @@
 	};
 
 	/*
+	 * Rear camera VCM autofocus rail (stock "CAM_VAF0", gpio25, 2.8 V).
+	 */
+	cam_vaf: regulator-cam-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vaf";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&cam_vio>;
+	};
+
+	/*
 	 * Front camera module enable (stock "CAM_PWDN2", gpio66): with it high the
 	 * Hi-556 and its EEPROM answer. Chained after vio, vana and vdig, so one
 	 * supply powers the whole front module in the stock order.
@@ -96,6 +109,7 @@
 
 	aliases {
 		mmc0 = &sdhc_1;
+		mmc1 = &sdhc_2;
 		serial1 = &uart3;
 	};
 
@@ -272,6 +286,108 @@
 			no-map;
 		};
 	};
+
+	/*
+	 * Phase 10 (Etapa 8): CPU -> DDR interconnect scaling via qcom-cpufreq-hw
+	 * (replaces downstream memlat/computemon). Frequencies match the SM6115
+	 * hardware LUT; opp-peak-kBps follows stock ddr4-map (MHz * 4000 kBps,
+	 * as sm6115 icc-rpm divides peak_bw by ebi.buswidth = 4). Uses
+	 * RPM_ACTIVE_TAG on the CPU nodes so DDR still drops in suspend.
+	 */
+	cpu0_opp_table: opp-table-cpu0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			opp-peak-kBps = <800000>;
+		};
+
+		opp-614400000 {
+			opp-hz = /bits/ 64 <614400000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-864000000 {
+			opp-hz = /bits/ 64 <864000000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-1017600000 {
+			opp-hz = /bits/ 64 <1017600000>;
+			opp-peak-kBps = <1804000>;
+		};
+
+		opp-1305600000 {
+			opp-hz = /bits/ 64 <1305600000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1420800000 {
+			opp-hz = /bits/ 64 <1420800000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1612800000 {
+			opp-hz = /bits/ 64 <1612800000>;
+			opp-peak-kBps = <3072000>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			opp-peak-kBps = <4068000>;
+		};
+	};
+
+	cpu4_opp_table: opp-table-cpu4 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			opp-peak-kBps = <800000>;
+		};
+
+		opp-652800000 {
+			opp-hz = /bits/ 64 <652800000>;
+			opp-peak-kBps = <1200000>;
+		};
+
+		opp-902400000 {
+			opp-hz = /bits/ 64 <902400000>;
+			opp-peak-kBps = <1804000>;
+		};
+
+		opp-1056000000 {
+			opp-hz = /bits/ 64 <1056000000>;
+			opp-peak-kBps = <2188000>;
+		};
+
+		opp-1401600000 {
+			opp-hz = /bits/ 64 <1401600000>;
+			opp-peak-kBps = <3072000>;
+		};
+
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			opp-peak-kBps = <4068000>;
+		};
+
+		opp-1612800000 {
+			opp-hz = /bits/ 64 <1612800000>;
+			opp-peak-kBps = <4068000>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			opp-peak-kBps = <5412000>;
+		};
+
+		opp-2016000000 {
+			opp-hz = /bits/ 64 <2016000000>;
+			opp-peak-kBps = <7216000>;
+		};
+	};
 };
 
 /*
@@ -297,9 +413,67 @@
 		label = "cont_splash_region";
 		no-map;
 	};
+
+	/*
+	 * Etapa 9: the stock bengal CMA pools behind the 4.19 ION heaps that
+	 * libQSEEComAPI allocates from (qsecom 27, qsecom_ta 19, user_contig
+	 * 26). cma_heap exports them by name and ioncompat maps the heap ids.
+	 */
+	qseecom_mem: qseecom_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1400000>;
+	};
+
+	qseecom_ta_mem: qseecom_ta_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+	};
+
+	user_contig_mem: user_contig_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+	};
 };
 
 &soc {
+	/*
+	 * Etapa 9: /dev/qseecom for the vendor keymaster, gatekeeper and
+	 * qseecomd. Properties from the stock bengal.dtsi; the CE1 clock is the
+	 * RPM one (QSEECOM_CE1_CLK on 4.19), no msm-bus scaling and no SHM
+	 * bridge. The secapp region sits in removed_mem and is never mapped.
+	 */
+	qseecom@61800000 {
+		compatible = "qcom,qseecom";
+		reg = <0x0 0x61800000 0x0 0x2100000>;
+		reg-names = "secapp-region";
+		memory-region = <&qseecom_mem>;
+		qcom,hlos-num-ce-hw-instances = <1>;
+		qcom,hlos-ce-hw-instance = <0>;
+		qcom,qsee-ce-hw-instance = <0>;
+		qcom,disk-encrypt-pipe-pair = <2>;
+		qcom,support-fde;
+		qcom,fde-key-size;
+		qcom,appsbl-qseecom-support;
+		qcom,commonlib64-loaded-by-uefi;
+		clocks = <&rpmcc RPM_SMD_CE1_CLK>,
+			 <&rpmcc RPM_SMD_CE1_CLK>,
+			 <&rpmcc RPM_SMD_CE1_CLK>,
+			 <&rpmcc RPM_SMD_CE1_CLK>;
+		clock-names = "core_clk_src", "core_clk",
+			      "iface_clk", "bus_clk";
+		qcom,ce-opp-freq = <192000000>;
+		qcom,qsee-reentrancy-support = <2>;
+	};
+
 	/*
 	 * Phase 9 cameras: CCI and CAMSS as in mainline agatti.dtsi (QCM2290);
 	 * the SM6115 4.19 DT has the same CCI (IRQ 206), CSID/TFE bases and
@@ -344,6 +518,7 @@
 				vio-supply = <&cam_vio>;
 				vana-supply = <&cam_vana>;
 				vdig-supply = <&cam_vdig>;
+				lens-focus = <&cam_rear_vcm>;
 				orientation = <1>;	/* back */
 				rotation = <270>;
 
@@ -354,6 +529,17 @@
 						remote-endpoint = <&camss_csiphy1_ep>;
 					};
 				};
+			};
+
+			/*
+			 * Rear camera autofocus VCM: 2-byte direct DAC
+			 * (DW9714-compatible), CCI master 0, 7-bit 0x0c,
+			 * CAM_VAF0 2.8 V on gpio25 (chained on cam_vio).
+			 */
+			cam_rear_vcm: lens@c {
+				compatible = "dongwoon,dw9714";
+				reg = <0x0c>;
+				vcc-supply = <&cam_vaf>;
 			};
 
 			/*
@@ -551,6 +737,21 @@
 	status = "okay";
 };
 
+/* microSD card slot (stock: P85946 fragment@48, mmc@4784000, 4-bit, UHS-I) */
+&sdhc_2 {
+	vmmc-supply = <&pm6125_l22>;
+	vqmmc-supply = <&pm6125_l5>;
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sdc2_state_on &sdc2_cd_default>;
+	pinctrl-1 = <&sdc2_state_off &sdc2_cd_sleep>;
+
+	cd-gpios = <&tlmm 88 GPIO_ACTIVE_HIGH>;
+	no-sdio;
+	no-mmc;
+	status = "okay";
+};
+
 /*
  * Phase 1 boot 4 died with TZBSP_ERR_FATAL_NOC_ERROR while probing the TLMM
  * (last log line: probing sm6115-tlmm). The downstream 4.19 driver exposes
@@ -560,6 +761,21 @@
 &tlmm {
 	/* 14-17: QUP SPI owned by TZ (boot 5 reset reading gpio 14 ctl) */
 	gpio-reserved-ranges = <14 4>, <113 1>;
+
+	/* stock cd_on / cd_off for sdhc_2 (gpio88) */
+	sdc2_cd_default: sdc2-cd-default-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	sdc2_cd_sleep: sdc2-cd-sleep-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	mdss_dsi_reset_active: mdss-dsi-reset-active-state {
 		pins = "gpio81";
@@ -715,6 +931,13 @@
 			regulator-always-on;
 		};
 
+		/* microSD I/O supply (1.8 V / 2.96 V UHS-I switching, stock L5A) */
+		pm6125_l5: l5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
+		};
+
 		pm6125_l8: l8 {
 			regulator-min-microvolt = <640000>;
 			regulator-max-microvolt = <640000>;
@@ -772,6 +995,13 @@
 			regulator-min-microvolt = <2400000>;
 			regulator-max-microvolt = <2400000>;
 			regulator-always-on;
+		};
+
+		/* microSD card VDD supply (2.96 V, stock L22A) */
+		pm6125_l22: l22 {
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
 		};
 
 		pm6125_l23: l23 {
@@ -889,34 +1119,58 @@
  */
 &CPU0 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU1 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU2 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU3 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu0_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU4 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU5 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU6 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &CPU7 {
 	#cooling-cells = <2>;
+	operating-points-v2 = <&cpu4_opp_table>;
+	interconnects = <&bimc MASTER_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc SLAVE_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 &{/thermal-zones/cpu4-thermal} {
@@ -1189,36 +1443,42 @@
 };
 
 &gpu_opp_table {
-	opp-320000000 {
-		opp-peak-kBps = <1720000>;
-	};
+	/* Keep 465 MHz as active floor (runtime_suspend still drops clocks/ICC to 0). */
+	/delete-node/ opp-320000000;
 
 	opp-465000000 {
-		opp-peak-kBps = <2929000>;
+		opp-peak-kBps = <3072000>;
+		opp-avg-kBps = <1536000>;
 	};
 
 	opp-600000000 {
-		opp-peak-kBps = <3879000>;
+		opp-peak-kBps = <4068000>;
+		opp-avg-kBps = <2034000>;
 	};
 
 	opp-745000000 {
 		opp-peak-kBps = <5412000>;
+		opp-avg-kBps = <2706000>;
 	};
 
 	opp-820000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <6220000>;
+		opp-avg-kBps = <3110000>;
 	};
 
 	opp-900000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 
 	opp-950000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 
 	opp-980000000 {
-		opp-peak-kBps = <6881000>;
+		opp-peak-kBps = <7216000>;
+		opp-avg-kBps = <3608000>;
 	};
 };
 
@@ -1465,4 +1725,27 @@
 		swctrl-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
 		max-speed = <3200000>;
 	};
+};
+
+/*
+ * sm6115.dtsi has cluster PSCI IDs this firmware does not accept: the CPUs
+ * left the cluster states at once, so s2idle was a busy loop and
+ * CLOCK_MONOTONIC kept running while suspended (system_server watchdog kills).
+ * IDs composed as the stock lpm-levels do: CPU PC (0x3), L2 GDHS (0x2 << 4) or
+ * PC (0x4 << 4), affinity level 1, power down.
+ */
+&CLUSTER_0_SLEEP_0 {
+	arm,psci-suspend-param = <0x41000023>;
+};
+
+&CLUSTER_0_SLEEP_1 {
+	arm,psci-suspend-param = <0x41000043>;
+};
+
+&CLUSTER_1_SLEEP_0 {
+	arm,psci-suspend-param = <0x41000023>;
+};
+
+&CLUSTER_1_SLEEP_1 {
+	arm,psci-suspend-param = <0x41000043>;
 };

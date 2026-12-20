@@ -1,0 +1,19 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index d4de03f..8e9f622 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -842,7 +842,13 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			 * be used when constructing the subsequent mapped
+ 			 * streams.
+ 			 */
+-			if (stream.type == CameraStream::Type::Direct)
++			/*
++			 * gta4lwifi: an Internal stream (full-resolution JPEG
++			 * source) can also feed the Mapped streams after it.
++			 */
++			if (!sourceStream &&
++			    (stream.type == CameraStream::Type::Direct ||
++			     stream.type == CameraStream::Type::Internal))
+ 				sourceStream = &streams_.back();
+ 		}
+ 	}

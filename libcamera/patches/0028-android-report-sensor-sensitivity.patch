@@ -1,0 +1,36 @@
+gta4lwifi: report ANDROID_SENSOR_SENSITIVITY in every capture result
+
+Samsung camera app reads the ISO of the capture result on the shutter
+(OneCameraParamController.getIso) and crashes with a null Integer
+when it is missing. Report the analogue gain as ISO.
+
+--- a/src/android/camera_device.cpp	2026-12-19 18:32:27.661929200 -0300
++++ b/src/android/camera_device.cpp	2026-12-19 18:32:27.774630900 -0300
+@@ -1852,6 +1852,17 @@
+ 		resultMetadata->addEntry(ANDROID_SENSOR_EXPOSURE_TIME,
+ 					 *exposureTime * 1000ULL);
+ 
++	/*
++	 * gta4lwifi: Samsung's camera app reads SENSOR_SENSITIVITY from every
++	 * capture result and crashes on the shutter when it is missing. Report
++	 * the analogue gain as ISO (gain 1.0 = ISO 100), or ISO 100.
++	 */
++	const auto &analogueGain = metadata.get(controls::AnalogueGain);
++	int32_t sensitivity = analogueGain
++		? static_cast<int32_t>(*analogueGain * 100.0f + 0.5f) : 100;
++	sensitivity = std::clamp(sensitivity, 32, 2400);
++	resultMetadata->addEntry(ANDROID_SENSOR_SENSITIVITY, sensitivity);
++
+ 	const auto &frameDuration = metadata.get(controls::FrameDuration);
+ 	if (frameDuration)
+ 		resultMetadata->addEntry(ANDROID_SENSOR_FRAME_DURATION,
+--- a/src/android/camera_capabilities.cpp	2026-12-19 18:32:27.672944800 -0300
++++ b/src/android/camera_capabilities.cpp	2026-12-19 18:32:27.774630900 -0300
+@@ -912,6 +912,7 @@
+ 		ANDROID_SENSOR_EXPOSURE_TIME,
+ 		ANDROID_SENSOR_FRAME_DURATION,
+ 		ANDROID_SENSOR_ROLLING_SHUTTER_SKEW,
++		ANDROID_SENSOR_SENSITIVITY,
+ 		ANDROID_SENSOR_TEST_PATTERN_MODE,
+ 		ANDROID_SENSOR_TIMESTAMP,
+ 		ANDROID_STATISTICS_FACE_DETECT_MODE,

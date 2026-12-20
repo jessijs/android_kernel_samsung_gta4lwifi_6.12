@@ -1,0 +1,88 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index f0cc059..d4de03f 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -14,6 +14,7 @@
+ #include <set>
+ #include <span>
+ #include <sys/mman.h>
++#include <sys/system_properties.h>
+ #include <unistd.h>
+ #include <vector>
+ 
+@@ -730,11 +731,49 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			break;
+ 		}
+ 
++		/*
++		 * gta4lwifi: full-resolution stills. With a single processed
++		 * NV12 stream smaller than the JPEG, make the libcamera stream
++		 * the JPEG size and derive the preview from it (downscaled by
++		 * PostProcessorYuv), instead of encoding an upscaled preview.
++		 * Set vendor.camera.libcamera.jpeg_fullres=0 to disable.
++		 */
++		bool fullresDone = false;
++		char fullresProp[PROP_VALUE_MAX] = {};
++		const bool fullres =
++			__system_property_get("vendor.camera.libcamera.jpeg_fullres",
++					      fullresProp) <= 0 ||
++			fullresProp[0] != '0';
++		if (index < 0 && fullres && streamConfigs.size() == 1 &&
++		    streamConfigs[0].config.pixelFormat == formats::NV12 &&
++		    static_cast<uint64_t>(jpegStream->width) * jpegStream->height >
++			    static_cast<uint64_t>(streamConfigs[0].config.size.width) *
++				    streamConfigs[0].config.size.height) {
++			Camera3StreamConfig full;
++			full.config.size = Size(jpegStream->width, jpegStream->height);
++			full.config.pixelFormat = formats::NV12;
++			full.streams = { { jpegStream, CameraStream::Type::Internal } };
++			for (auto &s : streamConfigs[0].streams) {
++				s.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++				full.streams.push_back({ s.stream, CameraStream::Type::Mapped });
++			}
++
++			LOG(HAL, Info)
++				<< "Full-resolution stills: libcamera stream "
++				<< full.config.size << ", "
++				<< streamConfigs[0].config.size << " derived from it";
++
++			streamConfigs.clear();
++			streamConfigs.push_back(std::move(full));
++			jpegStream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++			fullresDone = true;
++		}
++
+ 		/*
+ 		 * The software ISP produces a single processed stream: rather
+ 		 * than adding one for JPEG, encode from the largest stream.
+ 		 */
+-		if (index < 0 && !streamConfigs.empty()) {
++		if (!fullresDone && index < 0 && !streamConfigs.empty()) {
+ 			size_t largest = 0;
+ 			for (size_t i = 1; i < streamConfigs.size(); ++i) {
+ 				if (streamConfigs[largest].config.size <
+@@ -756,7 +795,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		 * Without a compatible match for JPEG encoding we must
+ 		 * introduce a new stream to satisfy the request requirements.
+ 		 */
+-		if (index < 0) {
++		if (!fullresDone && index < 0) {
+ 			/*
+ 			 * \todo The pixelFormat should be a 'best-fit' choice
+ 			 * and may require a validation cycle. This is not yet
+@@ -776,10 +815,12 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			index = streamConfigs.size() - 1;
+ 		}
+ 
+-		/* The JPEG stream will be produced by software. */
+-		jpegStream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++		if (!fullresDone) {
++			/* The JPEG stream will be produced by software. */
++			jpegStream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
+ 
+-		streamConfigs[index].streams.push_back({ jpegStream, type });
++			streamConfigs[index].streams.push_back({ jpegStream, type });
++		}
+ 	}
+ 
+ 	sortCamera3StreamConfigs(streamConfigs, jpegStream);

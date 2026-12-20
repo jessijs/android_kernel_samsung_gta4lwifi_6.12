@@ -219,6 +219,9 @@ CONFIG_QCOM_TSENS=y
 CONFIG_QCOM_ICC_BWMON=y
 CONFIG_ZSMALLOC=y
 CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+# CONFIG_ZRAM_DEF_COMP_LZORLE is not set
 CONFIG_QCOM_STATS=y
 
 # Audit 12/12: /dev/ashmem. In this ACK CONFIG_ASHMEM is the Rust driver
@@ -264,7 +267,20 @@ CONFIG_I2C_QCOM_CCI=y
 # Phase 9.2: /dev/i2c-* for bus scans, and the S5K chip ID probe (patch 0014)
 CONFIG_I2C_CHARDEV=y
 CONFIG_VIDEO_S5K_IDENT=y
-# Phase 9.3: rear camera sensor driver (patch 0014)
+# Phase 9.3: rear camera sensor driver (patch 0014) + Phase 10 VCM autofocus (DW9714)
 CONFIG_VIDEO_S5K4H7=y
+CONFIG_VIDEO_DW9714=y
 # Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
 CONFIG_VIDEO_HI556=y
+# Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not
+# overwritten in the first 30 s of boot
+CONFIG_LOG_BUF_SHIFT=21
+CONFIG_LOG_CPU_MAX_BUF_SHIFT=13
+# Etapa 9: /dev/qseecom (securemsm qseecom, SHM bridge off) and /dev/ion
+# (legacy ION ABI on DMA-BUF heaps) for the vendor keymaster, gatekeeper
+# and qseecomd (patches 0020-0022)
+CONFIG_QSEECOM=y
+CONFIG_ION_COMPAT=y
+
+# Etapa 7 (10.5): KernelSU-Next root for debugging (pinned in build.yml)
+CONFIG_KSU=y

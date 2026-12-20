@@ -1,0 +1,44 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index b7919f2..fa9fa28 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1588,6 +1588,23 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
+ 	pipeConfig_ = nullptr;
+ 
++	/*
++	 * gta4lwifi: prefer sensor modes with the aspect ratio of the processed
++	 * stream. Otherwise a 4:3 stream on the Hi-556 picks the cropped
++	 * 2592x1444 (16:9) mode and the software ISP crops it again to 4:3,
++	 * which zooms the picture in by ~1.35x.
++	 */
++	const Size &aspectTarget = maxProcessedStreamSize.isNull()
++					   ? maxRawStreamSize
++					   : maxProcessedStreamSize;
++	auto aspectMatches = [&aspectTarget](const Size &s) {
++		if (aspectTarget.isNull())
++			return true;
++		const uint64_t a = static_cast<uint64_t>(s.width) * aspectTarget.height;
++		const uint64_t b = static_cast<uint64_t>(s.height) * aspectTarget.width;
++		return (a > b ? a - b : b - a) * 50 <= b;
++	};
++
+ 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+ 		const Size &captureSize = pipeConfig->captureSize;
+ 		const Size &maxOutputSize = pipeConfig->outputSizes.max;
+@@ -1608,8 +1625,13 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
+ 		    captureSize.width >= maxRawStreamSize.width &&
+ 		    captureSize.height >= maxRawStreamSize.height) {
+-			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
+-			    (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
++			const bool newAspect = aspectMatches(captureSize);
++			const bool curAspect = pipeConfig_ &&
++					       aspectMatches(pipeConfig_->captureSize);
++			if (!pipeConfig_ || (newAspect && !curAspect) ||
++			    (newAspect == curAspect &&
++			     (captureSize < pipeConfig_->captureSize ||
++			      (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))))
+ 				pipeConfig_ = pipeConfig;
+ 		}
+ 

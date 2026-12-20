@@ -871,7 +871,7 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
 	out->cfg.format = PCM_FORMAT_S16_LE;
 	out->cfg.period_size = out->route->period_size;
 	out->cfg.period_count = out->route->period_count;
-	out->cfg.start_threshold = out->cfg.period_size;
+	out->cfg.start_threshold = out->cfg.period_size * 2;
 	out->cfg.stop_threshold = out->cfg.period_size * out->cfg.period_count;
 	pthread_mutex_init(&out->lock, NULL);
 

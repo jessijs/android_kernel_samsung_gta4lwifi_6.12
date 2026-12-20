@@ -1,0 +1,48 @@
+gta4lwifi: YUV streams at the Samsung camera app picture sizes
+
+The app captures YUV at the picture size and encodes the JPEG itself.
+Offer YUV 3264x2448 and 2592x1936 too, produced at the nearest native
+size and scaled into the Android buffer by PostProcessorYuv.
+
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index bd37dbe..9a9aed0 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -796,6 +796,14 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 			jpeg.resolution = extra;
+ 			jpeg.androidFormat = HAL_PIXEL_FORMAT_BLOB;
+ 			streamConfigurations_.push_back(jpeg);
++			/*
++			 * The app captures YUV at the picture size and encodes
++			 * the JPEG itself: offer YUV too, scaled by
++			 * PostProcessorYuv from the native stream.
++			 */
++			Camera3StreamConfiguration yuv = entry;
++			yuv.resolution = extra;
++			streamConfigurations_.push_back(yuv);
+ 			maxJpegBufferSize_ = std::max<unsigned int>(maxJpegBufferSize_,
+ 				extra.width * extra.height * 1.5);
+ 			LOG(HAL, Info) << "JPEG " << extra << " from native " << r;
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index fb09892..cc2fc81 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -649,6 +649,18 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		Camera3StreamConfig streamConfig;
+ 		streamConfig.streams = { { stream, CameraStream::Type::Direct } };
+ 		streamConfig.config.size = size;
++		/*
++		 * gta4lwifi: sizes added for the Samsung camera app (patch
++		 * 0029) are produced at the nearest native size and scaled
++		 * into the Android buffer.
++		 */
++		const Size native = capabilities_.nativeJpegSourceSize(size);
++		if (native != size) {
++			LOG(HAL, Info) << "Stream " << size << " scaled from native " << native;
++			streamConfig.config.size = native;
++			streamConfig.streams[0].type = CameraStream::Type::Internal;
++			stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++		}
+ 		streamConfig.config.pixelFormat = format;
+ 		streamConfigs.push_back(std::move(streamConfig));
+ 	}

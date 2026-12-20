@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4224
+  - Awb:
+      colourGains:
+        - ct: 2800
+          gains: [ 1.35, 2.50 ]
+        - ct: 4000
+          gains: [ 1.75, 2.05 ]
+        - ct: 5500
+          gains: [ 2.15, 1.75 ]
+        - ct: 6500
+          gains: [ 2.40, 1.60 ]
+  - Ccm:
+      ccms:
+        - ct: 3000
+          ccm: [ 1.65, -0.45, -0.20,
+                -0.25,  1.50, -0.25,
+                -0.10, -0.45,  1.55 ]
+        - ct: 5000
+          ccm: [ 1.65, -0.45, -0.20,
+                -0.25,  1.50, -0.25,
+                -0.10, -0.45,  1.55 ]
+        - ct: 6500
+          ccm: [ 1.60, -0.42, -0.18,
+                -0.22,  1.45, -0.23,
+                -0.10, -0.42,  1.52 ]
+  - Adjust:
+  - Agc:
+      AeConstraintMode:
+        Normal:
+          lower:
+            qLo: 0.98
+            qHi: 1.0
+            yTarget: 0.15
+      AeExposureMode:
+        Normal:
+          exposureTime: [ 100, 10000, 33000, 66000 ]
+          gain:         [ 1.0,   1.0,   8.0,  16.0 ]
+...

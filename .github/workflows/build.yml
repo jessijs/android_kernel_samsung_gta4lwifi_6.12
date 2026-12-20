@@ -19,6 +19,7 @@ on:
 env:
   ACK_URL: https://android.googlesource.com/kernel/common
   ACK_REF: ${{ github.event.inputs.ack_ref || 'android16-6.12' }}
+  KSUN_REF: v3.4.2
   ARCH: arm64
   LLVM: "1"
   KBUILD_BUILD_USER: jessijs
@@ -89,6 +90,15 @@ jobs:
       - name: Apply overlay (patches, dts, config)
         run: overlay/scripts/apply_overlay.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay"
 
+      - name: Add KernelSU-Next (${{ env.KSUN_REF }})
+        run: |
+          cd ack
+          curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/$KSUN_REF/kernel/setup.sh" | sh -s "$KSUN_REF"
+          # 6.12 sets $(src) to $(srctree)/<dir> for O= builds, so the stock
+          # "$(srctree)/$(src)" include path points two levels too high.
+          sed -i 's|^KSU_KERNEL_DIR := \$(srctree)/\$(src)$|KSU_KERNEL_DIR := $(abspath $(src))|' KernelSU-Next/kernel/Kbuild
+          grep -q 'abspath $(src)' KernelSU-Next/kernel/Kbuild
+
       - name: Configure
         run: |
           cd ack
@@ -102,6 +112,8 @@ jobs:
         run: |
           cd ack
           ccache -z
+          # KernelSU-Next includes the generated security/selinux/flask.h
+          make O=out CC="ccache clang" -j"$(nproc)" security/selinux/
           make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb 2>&1 | tee ../build.log | grep -E "error|Error|ERROR|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
           test -f out/arch/arm64/boot/Image.gz
           ccache -s

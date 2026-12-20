@@ -1,0 +1,84 @@
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 1801eccb..71b51f0f 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -44,7 +44,7 @@ public:
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 3;
++	static constexpr uint32_t kStatPerNumFrames = 2;
+ 
+ 	bool isValid() const { return sharedStats_.fd().isValid(); }
+ 
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index 5120fb87..7cbf0e0b 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "post_processor_yuv.h"
+ 
++#include <algorithm>
++
+ #include <libyuv/scale.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -88,11 +90,27 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	const unsigned int dstStrideUV = destination->stride(1) ? destination->stride(1)
+ 								: destinationStride_[1];
+ 
+-	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
++	/* Preserve aspect ratio via center-crop on cross-aspect streams. */
++	unsigned int cropW = sourceSize_.width;
++	unsigned int cropH = sourceSize_.height;
++	const uint64_t lhs = static_cast<uint64_t>(cropW) * destinationSize_.height;
++	const uint64_t rhs = static_cast<uint64_t>(cropH) * destinationSize_.width;
++	if (lhs > rhs)
++		cropW = static_cast<unsigned int>(rhs / destinationSize_.height) & ~1u;
++	else if (rhs > lhs)
++		cropH = static_cast<unsigned int>(lhs / destinationSize_.width) & ~1u;
++	cropW = std::clamp(cropW, 2u, sourceSize_.width);
++	cropH = std::clamp(cropH, 2u, sourceSize_.height);
++	const unsigned int cropX = ((sourceSize_.width - cropW) / 2) & ~1u;
++	const unsigned int cropY = ((sourceSize_.height - cropH) / 2) & ~1u;
++	const uint8_t *srcY = sourceMapped.planes()[0].data() + cropY * srcStride + cropX;
++	const uint8_t *srcUV = sourceMapped.planes()[1].data() + (cropY / 2) * srcStride + cropX;
++
++	int ret = libyuv::NV12Scale(srcY,
+ 				    srcStride,
+-				    sourceMapped.planes()[1].data(),
++				    srcUV,
+ 				    srcStride,
+-				    sourceSize_.width, sourceSize_.height,
++				    cropW, cropH,
+ 				    destination->plane(0).data(),
+ 				    dstStrideY,
+ 				    destination->plane(1).data(),
+diff --git a/src/ipa/libipa/agc_mean_luminance.cpp b/src/ipa/libipa/agc_mean_luminance.cpp
+index a4f8ef71..3656415e 100644
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -689,7 +689,7 @@ double AgcMeanLuminance::effectiveYTarget(double lux, double exposureCompensatio
+  */
+ utils::Duration AgcMeanLuminance::filterExposure(utils::Duration exposureValue)
+ {
+-	double speed = 0.45;
++	double speed = 0.70;
+ 
+ 	/* Adapt instantly if we are in startup phase. */
+ 	if (frameCount_ < kNumStartupFrames)
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 56e2cf0e..268b51b5 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -40,7 +40,8 @@ int Adjust::configure(IPAContext &context,
+ 		      [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	context.activeState.knobs.gamma = kDefaultGamma;
+-	context.activeState.knobs.contrast = std::optional<float>();
++	/* gta4lwifi: gentle default contrast to avoid washed-out indoor shadows. */
++	context.activeState.knobs.contrast = 1.12f;
+ 	context.activeState.knobs.saturation = std::optional<float>();
+ 
+ 	return 0;

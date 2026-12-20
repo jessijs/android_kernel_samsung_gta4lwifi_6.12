@@ -1,0 +1,321 @@
+diff --git a/drivers/dma-buf/heaps/cma_heap.c b/drivers/dma-buf/heaps/cma_heap.c
+index 06d8fc1..6f4b97d 100644
+--- a/drivers/dma-buf/heaps/cma_heap.c
++++ b/drivers/dma-buf/heaps/cma_heap.c
+@@ -393,6 +393,29 @@ static int __add_cma_heap(struct cma *cma, void *data)
+ 	return 0;
+ }
+ 
++/*
++ * gta4lwifi: also export the reusable reserved-memory regions that the
++ * 4.19 vendor allocates from through ION (qseecom, qseecom TA, user
++ * contig), so ioncompat can hand out contiguous memory from them.
++ */
++static const char * const extra_cma_heaps[] = {
++	"qseecom_region",
++	"qseecom_ta_region",
++	"user_contig_region",
++};
++
++static int add_extra_cma_heap(struct cma *cma, void *data)
++{
++	const char *name = cma_get_name(cma);
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(extra_cma_heaps); i++)
++		if (!strcmp(name, extra_cma_heaps[i]))
++			return __add_cma_heap(cma, NULL);
++
++	return 0;
++}
++
+ static int add_default_cma_heap(void)
+ {
+ 	struct cma *default_cma = dev_get_cma_area(NULL);
+@@ -401,6 +424,8 @@ static int add_default_cma_heap(void)
+ 	if (default_cma)
+ 		ret = __add_cma_heap(default_cma, NULL);
+ 
++	cma_for_each_area(add_extra_cma_heap, NULL);
++
+ 	return ret;
+ }
+ module_init(add_default_cma_heap);
+diff --git a/drivers/misc/ioncompat/Kconfig b/drivers/misc/ioncompat/Kconfig
+new file mode 100644
+index 0000000..149bf6b
+--- /dev/null
++++ b/drivers/misc/ioncompat/Kconfig
+@@ -0,0 +1,9 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config ION_COMPAT
++	bool "Legacy ION ABI (/dev/ion) on top of DMA-BUF heaps"
++	depends on DMABUF_HEAPS
++	help
++	  Provides /dev/ion with the 4.14+ ION ioctls (ION_IOC_ALLOC,
++	  ION_IOC_HEAP_QUERY) for vendor blobs built for a 4.19 msm kernel,
++	  such as libQSEEComAPI. Each legacy heap id is served by a DMA-BUF
++	  heap; secure (content protection) heaps are not provided.
+diff --git a/drivers/misc/ioncompat/Makefile b/drivers/misc/ioncompat/Makefile
+new file mode 100644
+index 0000000..0920a5d
+--- /dev/null
++++ b/drivers/misc/ioncompat/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_ION_COMPAT) += ioncompat.o
+diff --git a/drivers/misc/ioncompat/ioncompat.c b/drivers/misc/ioncompat/ioncompat.c
+new file mode 100644
+index 0000000..e5e3cd7
+--- /dev/null
++++ b/drivers/misc/ioncompat/ioncompat.c
+@@ -0,0 +1,249 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * ioncompat - the legacy ION allocation ABI on top of DMA-BUF heaps.
++ *
++ * gta4lwifi: the SM-T500 vendor (Android 12, 4.19 msm kernel) allocates
++ * QSEECOM buffers through libion, i.e. /dev/ion with the 4.14+ staging ION
++ * ioctls and the msm heap ids of the bengal device tree. The Android common
++ * kernel only has DMA-BUF heaps. This driver keeps the /dev/ion ABI and
++ * serves every legacy heap id from the DMA-BUF heap that stands for it:
++ *
++ *   id 25 system        -> "system" (or "system-uncached" without CACHED)
++ *   id 27 qsecom        -> "qseecom_region"     (CMA, contiguous)
++ *   id 19 qsecom_ta     -> "qseecom_ta_region"  (CMA, contiguous)
++ *   id 26 user_contig   -> "user_contig_region" (CMA, contiguous)
++ *
++ * Secure heaps (9 secure_heap, 10 secure_display) need hyp-assign and are
++ * not provided: allocations from them fail with -ENODEV.
++ *
++ * The ioctl and heap walking follow the 4.19 staging ION core
++ * (drivers/staging/android/ion, Copyright (C) 2011 Google, Inc.). The idea
++ * of a misc device turning ION_IOC_ALLOC into dma_heap_buffer_alloc() comes
++ * from ioncompat of the Aurora-Kernel and redwood-6.12 projects.
++ */
++
++#define pr_fmt(fmt) "ioncompat: " fmt
++
++#include <linux/compat.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++/* 4.14+ staging ION UAPI (include/uapi/linux/ion.h of the 4.19 kernel) */
++#define ION_NUM_HEAP_IDS	(sizeof(unsigned int) * 8)
++#define MAX_HEAP_NAME		32
++
++#define ION_FLAG_CACHED		1
++
++enum ion_heap_type {
++	ION_HEAP_TYPE_SYSTEM,
++	ION_HEAP_TYPE_SYSTEM_CONTIG,
++	ION_HEAP_TYPE_CARVEOUT,
++	ION_HEAP_TYPE_CHUNK,
++	ION_HEAP_TYPE_DMA,
++};
++
++struct ion_allocation_data {
++	__u64 len;
++	__u32 heap_id_mask;
++	__u32 flags;
++	__u32 fd;
++	__u32 unused;
++};
++
++struct ion_heap_data {
++	char name[MAX_HEAP_NAME];
++	__u32 type;
++	__u32 heap_id;
++	__u32 reserved0;
++	__u32 reserved1;
++	__u32 reserved2;
++};
++
++struct ion_heap_query {
++	__u32 cnt;
++	__u32 reserved0;
++	__u64 heaps;
++	__u32 reserved1;
++	__u32 reserved2;
++};
++
++#define ION_IOC_MAGIC		'I'
++#define ION_IOC_ALLOC		_IOWR(ION_IOC_MAGIC, 0, struct ion_allocation_data)
++#define ION_IOC_HEAP_QUERY	_IOWR(ION_IOC_MAGIC, 8, struct ion_heap_query)
++
++struct ionc_heap {
++	u32 id;
++	const char *name;		/* legacy name, for ION_IOC_HEAP_QUERY */
++	u32 type;
++	const char *backing;		/* DMA-BUF heap (cached) */
++	const char *backing_uncached;	/* DMA-BUF heap without ION_FLAG_CACHED */
++};
++
++/* highest id first: the order in which ION walks heap_id_mask */
++static const struct ionc_heap ionc_heaps[] = {
++	{ 27, "qsecom", ION_HEAP_TYPE_DMA, "qseecom_region", NULL },
++	{ 26, "user_contig", ION_HEAP_TYPE_DMA, "user_contig_region", NULL },
++	{ 25, "system", ION_HEAP_TYPE_SYSTEM, "system", "system-uncached" },
++	{ 19, "qsecom_ta", ION_HEAP_TYPE_DMA, "qseecom_ta_region", NULL },
++};
++
++static struct dma_heap *ionc_find(const char *name)
++{
++	return name ? dma_heap_find(name) : NULL;
++}
++
++static struct dma_buf *ionc_alloc_one(const struct ionc_heap *h, size_t len,
++				      u32 flags)
++{
++	struct dma_heap *heap = NULL;
++	struct dma_buf *buf;
++
++	if (!(flags & ION_FLAG_CACHED))
++		heap = ionc_find(h->backing_uncached);
++	if (!heap)
++		heap = ionc_find(h->backing);
++	if (!heap)
++		return ERR_PTR(-ENODEV);
++
++	buf = dma_heap_buffer_alloc(heap, len, O_RDWR | O_CLOEXEC, 0);
++	dma_heap_put(heap);
++	return buf;
++}
++
++static int ionc_alloc(size_t len, u32 heap_id_mask, u32 flags)
++{
++	struct dma_buf *buf = ERR_PTR(-ENODEV);
++	int i, fd;
++
++	len = PAGE_ALIGN(len);
++	if (!len)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(ionc_heaps); i++) {
++		const struct ionc_heap *h = &ionc_heaps[i];
++
++		if (!(heap_id_mask & BIT(h->id)))
++			continue;
++		buf = ionc_alloc_one(h, len, flags);
++		if (!IS_ERR(buf))
++			break;
++	}
++	if (IS_ERR(buf)) {
++		pr_debug("alloc of %zu bytes from mask 0x%x failed: %ld\n",
++			 len, heap_id_mask, PTR_ERR(buf));
++		return PTR_ERR(buf);
++	}
++
++	fd = dma_buf_fd(buf, O_CLOEXEC);
++	if (fd < 0)
++		dma_buf_put(buf);
++	return fd;
++}
++
++static int ionc_query(struct ion_heap_query *q)
++{
++	struct ion_heap_data __user *out = u64_to_user_ptr(q->heaps);
++	u32 max = q->cnt, n = 0;
++	int i;
++
++	if (!out) {
++		q->cnt = ARRAY_SIZE(ionc_heaps);
++		return 0;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ionc_heaps) && n < max; i++) {
++		struct ion_heap_data hd = {};
++
++		strscpy(hd.name, ionc_heaps[i].name, sizeof(hd.name));
++		hd.type = ionc_heaps[i].type;
++		hd.heap_id = ionc_heaps[i].id;
++		if (copy_to_user(&out[n], &hd, sizeof(hd)))
++			return -EFAULT;
++		n++;
++	}
++	q->cnt = n;
++	return 0;
++}
++
++static long ionc_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	void __user *uarg = (void __user *)arg;
++
++	switch (cmd) {
++	case ION_IOC_ALLOC: {
++		struct ion_allocation_data a;
++		int fd;
++
++		if (copy_from_user(&a, uarg, sizeof(a)))
++			return -EFAULT;
++		fd = ionc_alloc(a.len, a.heap_id_mask, a.flags);
++		if (fd < 0)
++			return fd;
++		a.fd = fd;
++		if (copy_to_user(uarg, &a, sizeof(a)))
++			return -EFAULT; /* the fd stays installed, as in ION */
++		return 0;
++	}
++	case ION_IOC_HEAP_QUERY: {
++		struct ion_heap_query q;
++		int ret;
++
++		if (copy_from_user(&q, uarg, sizeof(q)))
++			return -EFAULT;
++		ret = ionc_query(&q);
++		if (ret)
++			return ret;
++		if (copy_to_user(uarg, &q, sizeof(q)))
++			return -EFAULT;
++		return 0;
++	}
++	default:
++		/* libion tells the 4.12+ ABI from the legacy one by -ENOTTY */
++		return -ENOTTY;
++	}
++}
++
++#ifdef CONFIG_COMPAT
++static long ionc_compat_ioctl(struct file *filp, unsigned int cmd,
++			      unsigned long arg)
++{
++	/* both structures have the same layout for 32-bit callers */
++	return ionc_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
++}
++#endif
++
++static const struct file_operations ionc_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = ionc_ioctl,
++#ifdef CONFIG_COMPAT
++	.compat_ioctl = ionc_compat_ioctl,
++#endif
++};
++
++static struct miscdevice ionc_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "ion",
++	.fops = &ionc_fops,
++	.mode = 0664,
++};
++
++static int __init ionc_init(void)
++{
++	BUILD_BUG_ON(sizeof(struct ion_allocation_data) != 24);
++	BUILD_BUG_ON(sizeof(struct ion_heap_query) != 24);
++	BUILD_BUG_ON(sizeof(struct ion_heap_data) != 52);
++
++	return misc_register(&ionc_dev);
++}
++/* after the DMA-BUF heaps (module_init) have registered */
++late_initcall(ionc_init);
++
++MODULE_DESCRIPTION("Legacy ION ABI on DMA-BUF heaps");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS(DMA_BUF);

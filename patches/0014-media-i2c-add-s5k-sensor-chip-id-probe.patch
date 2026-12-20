@@ -354,7 +354,7 @@ diff -ruN a/drivers/media/i2c/s5k-ident.c b/drivers/media/i2c/s5k-ident.c
 diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 --- a/drivers/media/i2c/s5k4h7.c	1969-12-31 21:00:00.000000000 -0300
 +++ b/drivers/media/i2c/s5k4h7.c	2026-12-14 12:09:22.842389271 -0300
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,671 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Samsung S5K4H7 8 MP RAW camera sensor (Galaxy Tab A7 SM-T500 rear camera).
@@ -371,6 +371,7 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +#include <linux/module.h>
 +#include <linux/pm_runtime.h>
 +#include <linux/regulator/consumer.h>
++#include <media/v4l2-common.h>
 +#include <media/v4l2-ctrls.h>
 +#include <media/v4l2-device.h>
 +#include <media/v4l2-fwnode.h>
@@ -449,6 +450,19 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	{0x3400, 0x01},
 +};
 +
++/* 1632x1224 2x2 binned preview, 30 fps (stock resolution 2, sym 0x158) */
++static const struct s5k4h7_reg s5k4h7_1632x1224[] = {
++	S5K4H7_PLL_REGS,
++	{0x3906, 0x00}, {0x0344, 0x00}, {0x0345, 0x08}, {0x0346, 0x00},
++	{0x0347, 0x08}, {0x0348, 0x0c}, {0x0349, 0xc7}, {0x034a, 0x09},
++	{0x034b, 0x97}, {0x034c, 0x06}, {0x034d, 0x60}, {0x034e, 0x04},
++	{0x034f, 0xc8}, {0x0900, 0x01}, {0x0901, 0x22}, {0x0381, 0x01},
++	{0x0383, 0x01}, {0x0385, 0x01}, {0x0387, 0x03}, {0x0101, 0x00},
++	{0x0340, 0x0a}, {0x0341, 0x00}, {0x0342, 0x0d}, {0x0343, 0xfc},
++	{0x0200, 0x0d}, {0x0201, 0x6c}, {0x0202, 0x00}, {0x0203, 0x02},
++	{0x3400, 0x01},
++};
++
 +static const struct s5k4h7_mode s5k4h7_modes[] = {
 +	{
 +		.width = 3264,
@@ -461,6 +475,14 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +		.vts_def = 2560,
 +		.regs = s5k4h7_3264x2448,
 +		.num_regs = ARRAY_SIZE(s5k4h7_3264x2448),
++	},
++	{
++		.width = 1632,
++		.height = 1224,
++		.hts = 3825,
++		.vts_def = 2560,
++		.regs = s5k4h7_1632x1224,
++		.num_regs = ARRAY_SIZE(s5k4h7_1632x1224),
 +	},
 +};
 +
@@ -597,14 +619,19 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +
 +	switch (ctrl->id) {
 +	case V4L2_CID_EXPOSURE:
-+		ret = s5k4h7_write(s, S5K4H7_REG_EXPOSURE, ctrl->val, 2);
-+		break;
 +	case V4L2_CID_ANALOGUE_GAIN:
-+		ret = s5k4h7_write(s, S5K4H7_REG_AGAIN, ctrl->val, 2);
-+		break;
 +	case V4L2_CID_VBLANK:
-+		ret = s5k4h7_write(s, S5K4H7_REG_VTS,
-+				   s->mode->height + ctrl->val, 2);
++		ret = s5k4h7_write(s, S5K4H7_REG_GROUP_HOLD, 1, 1);
++		if (ret)
++			break;
++		if (ctrl->id == V4L2_CID_EXPOSURE)
++			ret = s5k4h7_write(s, S5K4H7_REG_EXPOSURE, ctrl->val, 2);
++		else if (ctrl->id == V4L2_CID_ANALOGUE_GAIN)
++			ret = s5k4h7_write(s, S5K4H7_REG_AGAIN, ctrl->val, 2);
++		else
++			ret = s5k4h7_write(s, S5K4H7_REG_VTS,
++					   s->mode->height + ctrl->val, 2);
++		s5k4h7_write(s, S5K4H7_REG_GROUP_HOLD, 0, 1);
 +		break;
 +	case V4L2_CID_TEST_PATTERN:
 +		ret = s5k4h7_write(s, 0x0600, ctrl->val, 2);
@@ -697,14 +724,19 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +			  struct v4l2_subdev_format *fmt)
 +{
 +	struct s5k4h7 *s = to_s5k4h7(sd);
-+	const struct s5k4h7_mode *mode = &s5k4h7_modes[0];
++	const struct s5k4h7_mode *mode;
++
++	mode = v4l2_find_nearest_size(s5k4h7_modes, ARRAY_SIZE(s5k4h7_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
 +
 +	s5k4h7_fill_fmt(mode, &fmt->format);
 +	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 +		*v4l2_subdev_state_get_format(state, fmt->pad) = fmt->format;
 +	} else {
 +		s->mode = mode;
-+		__v4l2_ctrl_modify_range(s->vblank, S5K4H7_EXPOSURE_MARGIN,
++		__v4l2_ctrl_modify_range(s->vblank,
++					 mode->vts_def - mode->height,
 +					 S5K4H7_VTS_MAX - mode->height, 1,
 +					 mode->vts_def - mode->height);
 +		__v4l2_ctrl_s_ctrl(s->vblank, mode->vts_def - mode->height);
@@ -737,6 +769,25 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	return 0;
 +}
 +
++static int s5k4h7_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP:
++		sel->r.top = 0;
++		sel->r.left = 0;
++		sel->r.width = 3264;
++		sel->r.height = 2448;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
 +static int s5k4h7_init_state(struct v4l2_subdev *sd,
 +			     struct v4l2_subdev_state *state)
 +{
@@ -753,6 +804,7 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +	.enum_frame_size = s5k4h7_enum_frame_size,
 +	.get_fmt = s5k4h7_get_fmt,
 +	.set_fmt = s5k4h7_set_fmt,
++	.get_selection = s5k4h7_get_selection,
 +};
 +
 +static const struct v4l2_subdev_ops s5k4h7_subdev_ops = {
@@ -792,7 +844,7 @@ diff -ruN a/drivers/media/i2c/s5k4h7.c b/drivers/media/i2c/s5k4h7.c
 +		s->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 +
 +	s->vblank = v4l2_ctrl_new_std(h, &s5k4h7_ctrl_ops, V4L2_CID_VBLANK,
-+				      S5K4H7_EXPOSURE_MARGIN,
++				      mode->vts_def - mode->height,
 +				      S5K4H7_VTS_MAX - mode->height, 1,
 +				      mode->vts_def - mode->height);
 +
