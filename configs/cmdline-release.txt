@@ -1,0 +1,1 @@
+printk.devkmsg=on clk_ignore_unused pd_ignore_unused oops=panic panic=10 cgroup_disable=memory androidboot.hardware=qcom firmware_class.path=/data/vendor/firmware_612 quiet loglevel=3 fbcon=map:9 vt.global_cursor_default=0
