@@ -1,0 +1,85 @@
+From d861dc4d4e02fe81ff1aa6fb1e9cf5747a69c303 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sun, 20 Dec 2026 14:22:45 -0300
+Subject: [PATCH] compositor: compose layers no plane can take on the client
+
+GetClientLayers() only looked at the layer type, so a layer whose
+transform (e.g. ROT_270 on a DPU without 90 degree rotation) or format no
+plane supports could be picked for a plane. The test commit then failed
+and the whole frame fell back to the client, costing two atomic tests per
+frame. Mark such layers as client up front, so the rest can still use the
+planes.
+---
+ compositor/GenericCompositionPlanner.cpp |  1 +
+ compositor/ICompositorDisplay.h          |  6 ++++++
+ hwc/HwcDisplay.cpp                       | 12 ++++++++++++
+ hwc/HwcDisplay.h                         |  1 +
+ 4 files changed, 20 insertions(+)
+
+diff --git a/compositor/GenericCompositionPlanner.cpp b/compositor/GenericCompositionPlanner.cpp
+index dbbd02a..30f3420 100644
+--- a/compositor/GenericCompositionPlanner.cpp
++++ b/compositor/GenericCompositionPlanner.cpp
+@@ -172,6 +172,7 @@ bool GenericCompositionPlanner::IsClientLayer(const ICompositorDisplay* display,
+                                               const HwcLayer* layer) {
+   return !HardwareSupportsLayerType(layer->GetSfType()) ||
+          !layer->IsLayerUsableAsDevice() || display->CtmByGpu() ||
++         !display->AnyPlaneSupportsLayer(*layer) ||
+          (layer->GetLayerData().pi.RequireScalingOrPhasing() &&
+           display->ForcedScalingWithGpu());
+ }
+diff --git a/compositor/ICompositorDisplay.h b/compositor/ICompositorDisplay.h
+index 73a4767..062bfaf 100644
+--- a/compositor/ICompositorDisplay.h
++++ b/compositor/ICompositorDisplay.h
+@@ -50,6 +50,12 @@ class ICompositorDisplay {
+   virtual size_t GetNumAvailablePlanes() const = 0;
+   virtual std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const = 0;
+ 
++  // Whether at least one usable plane can scan out |layer| (transform,
++  // format, blending). Layers no plane can take are composed by the client.
++  virtual bool AnyPlaneSupportsLayer(const HwcLayer & /*layer*/) const {
++    return true;
++  }
++
+   virtual CommitStatus TestComposition(
+       CompositionPlanner::ValidatedComposition &composition) const = 0;
+ 
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+index 75bc373..162e8b4 100644
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -1605,6 +1605,18 @@ size_t HwcDisplay::GetNumAvailablePlanes() const {
+   return pipeline_->GetUsablePlanes().first.size();
+ }
+ 
++bool HwcDisplay::AnyPlaneSupportsLayer(const HwcLayer &layer) const {
++  if (!layer.IsLayerUsableAsDevice()) {
++    return false;
++  }
++  for (const auto &plane : pipeline_->GetUsablePlanes().first) {
++    if (plane->Get()->IsValidForLayer(&layer.GetLayerData())) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ std::shared_ptr<BindingOwner<DrmPlane>> HwcDisplay::GetCursorPlane() const {
+   return pipeline_->GetUsablePlanes().second;
+ }
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+index 0071c1a..a8439cb 100644
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -269,6 +269,7 @@ class HwcDisplay : public ICompositorDisplay {
+   }
+ 
+   size_t GetNumAvailablePlanes() const override;
++  bool AnyPlaneSupportsLayer(const HwcLayer &layer) const override;
+   std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const override;
+ 
+   // Whether the GPU should be responsible for the client CTM. (GPU is never
+-- 
+2.53.0
+
