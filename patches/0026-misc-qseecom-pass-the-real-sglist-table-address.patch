@@ -1,0 +1,85 @@
+misc: qseecom: pass the real physical address of the sglist table
+
+The sglist tables come from a qcom_tzmem pool. That is coherent DMA memory,
+mapped through vmalloc, so virt_to_phys() on it returns a meaningless address.
+On SM-T500 the listener response carried 0x4cf36000, inside the nomap modem
+region: TrustZone refused the call with -EINVAL while the gatekeeper TA was
+saving its state, and the device reset when a PIN was enrolled.
+
+Use the physical address returned by the allocator, as the plain send_cmd
+path already does.
+---
+--- a/drivers/misc/qseecom/qseecom.c
++++ b/drivers/misc/qseecom/qseecom.c
+@@ -2384,7 +2384,7 @@
+ 			send_data_rsp.status = status;
+ 			if (table) {
+ 				send_data_rsp.sglistinfo_ptr =
+-					(uint32_t)virt_to_phys(table);
++					(uint32_t)ptr_svc->sglistinfo_shm.paddr;
+ 				send_data_rsp.sglistinfo_len =
+ 					SGLISTINFO_TABLE_SIZE;
+ 				qtee_shmbridge_flush_shm_buf(
+@@ -2397,7 +2397,7 @@
+ 			send_data_rsp_64bit.status = status;
+ 			if (table) {
+ 				send_data_rsp_64bit.sglistinfo_ptr =
+-					virt_to_phys(table);
++					ptr_svc->sglistinfo_shm.paddr;
+ 				send_data_rsp_64bit.sglistinfo_len =
+ 					SGLISTINFO_TABLE_SIZE;
+ 				qtee_shmbridge_flush_shm_buf(
+@@ -2715,7 +2715,7 @@
+ 			send_data_rsp.status = status;
+ 			if (table) {
+ 				send_data_rsp.sglistinfo_ptr =
+-					(uint32_t)virt_to_phys(table);
++					(uint32_t)ptr_svc->sglistinfo_shm.paddr;
+ 				send_data_rsp.sglistinfo_len =
+ 						SGLISTINFO_TABLE_SIZE;
+ 				qtee_shmbridge_flush_shm_buf(
+@@ -2728,7 +2728,7 @@
+ 			send_data_rsp_64bit.status = status;
+ 			if (table) {
+ 				send_data_rsp_64bit.sglistinfo_ptr =
+-					virt_to_phys(table);
++					ptr_svc->sglistinfo_shm.paddr;
+ 				send_data_rsp_64bit.sglistinfo_len =
+ 					SGLISTINFO_TABLE_SIZE;
+ 				qtee_shmbridge_flush_shm_buf(
+@@ -7742,7 +7742,7 @@
+ 		ireq.resp_ptr = (uint32_t)__qseecom_uvirt_to_kphys(data,
+ 						(uintptr_t)resp_ptr);
+ 		ireq.resp_len = req->resp_len;
+-		ireq.sglistinfo_ptr = (uint32_t)virt_to_phys(table);
++		ireq.sglistinfo_ptr = (uint32_t)data->sglistinfo_shm.paddr;
+ 		ireq.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
+ 		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
+ 		cmd_buf = (void *)&ireq;
+@@ -7767,7 +7767,7 @@
+ 				ireq_64bit.resp_ptr, ireq_64bit.resp_len);
+ 			return -EFAULT;
+ 		}
+-		ireq_64bit.sglistinfo_ptr = (uint64_t)virt_to_phys(table);
++		ireq_64bit.sglistinfo_ptr = (uint64_t)data->sglistinfo_shm.paddr;
+ 		ireq_64bit.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
+ 		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
+ 		cmd_buf = (void *)&ireq_64bit;
+@@ -7947,7 +7947,7 @@
+ 		ireq.resp_len = req.resp_len;
+ 		cmd_buf = (void *)&ireq;
+ 		cmd_len = sizeof(struct qseecom_qteec_ireq);
+-		ireq.sglistinfo_ptr = (uint32_t)virt_to_phys(table);
++		ireq.sglistinfo_ptr = (uint32_t)data->sglistinfo_shm.paddr;
+ 		ireq.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
+ 		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
+ 	} else {
+@@ -7960,7 +7960,7 @@
+ 		ireq_64bit.resp_len = req.resp_len;
+ 		cmd_buf = (void *)&ireq_64bit;
+ 		cmd_len = sizeof(struct qseecom_qteec_64bit_ireq);
+-		ireq_64bit.sglistinfo_ptr = (uint64_t)virt_to_phys(table);
++		ireq_64bit.sglistinfo_ptr = (uint64_t)data->sglistinfo_shm.paddr;
+ 		ireq_64bit.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
+ 		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
+ 	}
