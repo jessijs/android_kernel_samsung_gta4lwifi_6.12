@@ -47,7 +47,15 @@ path already does.
  				send_data_rsp_64bit.sglistinfo_len =
  					SGLISTINFO_TABLE_SIZE;
  				qtee_shmbridge_flush_shm_buf(
-@@ -7742,7 +7742,7 @@
+@@ -7687,7 +7687,6 @@
+ 	uint32_t reqd_len_sb_in = 0;
+ 	void *cmd_buf = NULL;
+ 	size_t cmd_len;
+-	struct sglist_info *table = data->sglistinfo_ptr;
+ 	void *req_ptr = NULL;
+ 	void *resp_ptr = NULL;
+ 
+@@ -7742,7 +7741,7 @@
  		ireq.resp_ptr = (uint32_t)__qseecom_uvirt_to_kphys(data,
  						(uintptr_t)resp_ptr);
  		ireq.resp_len = req->resp_len;
@@ -56,7 +64,7 @@ path already does.
  		ireq.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
  		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
  		cmd_buf = (void *)&ireq;
-@@ -7767,7 +7767,7 @@
+@@ -7767,7 +7766,7 @@
  				ireq_64bit.resp_ptr, ireq_64bit.resp_len);
  			return -EFAULT;
  		}
@@ -65,7 +73,15 @@ path already does.
  		ireq_64bit.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
  		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
  		cmd_buf = (void *)&ireq_64bit;
-@@ -7947,7 +7947,7 @@
+@@ -7883,7 +7882,6 @@
+ 	uint32_t reqd_len_sb_in = 0;
+ 	void *cmd_buf = NULL;
+ 	size_t cmd_len;
+-	struct sglist_info *table = data->sglistinfo_ptr;
+ 	void *req_ptr = NULL;
+ 	void *resp_ptr = NULL;
+ 
+@@ -7947,7 +7945,7 @@
  		ireq.resp_len = req.resp_len;
  		cmd_buf = (void *)&ireq;
  		cmd_len = sizeof(struct qseecom_qteec_ireq);
@@ -74,7 +90,7 @@ path already does.
  		ireq.sglistinfo_len = SGLISTINFO_TABLE_SIZE;
  		qtee_shmbridge_flush_shm_buf(&data->sglistinfo_shm);
  	} else {
-@@ -7960,7 +7960,7 @@
+@@ -7960,7 +7958,7 @@
  		ireq_64bit.resp_len = req.resp_len;
  		cmd_buf = (void *)&ireq_64bit;
  		cmd_len = sizeof(struct qseecom_qteec_64bit_ireq);
