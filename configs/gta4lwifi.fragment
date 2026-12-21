@@ -287,3 +287,4 @@ CONFIG_KSU=y
 
 # Etapa 9: /dev/grdm for the Samsung TrustZone keymaster (patch 0024)
 CONFIG_GRDM=y
+CONFIG_MSM_PERFORMANCE_COMPAT=y
