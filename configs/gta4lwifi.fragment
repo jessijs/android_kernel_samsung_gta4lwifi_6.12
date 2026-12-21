@@ -287,10 +287,3 @@ CONFIG_KSU=y
 
 # Etapa 9: /dev/grdm for the Samsung TrustZone keymaster (patch 0024)
 CONFIG_GRDM=y
-
-# --- performance: link-time optimization across the whole kernel ---
-# CONFIG_LTO_NONE is not set
-CONFIG_LTO_CLANG_THIN=y
-# LTO rules out GENDWARFKSYMS, and RUST (the ashmem driver) needs that when
-# MODVERSIONS is on. This kernel loads no modules, so drop MODVERSIONS.
-# CONFIG_MODVERSIONS is not set
