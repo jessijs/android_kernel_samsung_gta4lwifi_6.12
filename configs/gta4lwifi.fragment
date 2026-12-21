@@ -287,3 +287,7 @@ CONFIG_KSU=y
 
 # Etapa 9: /dev/grdm for the Samsung TrustZone keymaster (patch 0024)
 CONFIG_GRDM=y
+
+# --- performance: link-time optimization across the whole kernel ---
+# CONFIG_LTO_NONE is not set
+CONFIG_LTO_CLANG_THIN=y
