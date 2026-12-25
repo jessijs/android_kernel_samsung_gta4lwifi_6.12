@@ -153,3 +153,43 @@ Earlier Phase 10 work (suspend, SD card, ZRAM, interconnect, cameras, `qseecom`,
 | 10.7 (`88b31cb`/`4760666`, `p10n`) | ✅ **PIN survives reboots** | With the Samsung TEE keymaster (`libskeymaster4device.so` from the stock vendor) instead of the soft-KM shim, the keymaster never registered: it powers the GuardianM eSE through `/dev/grdm` first. Patch `0024` adds a small misc driver (`sec,guardianm`, power on GPIO 112, `/dev/grdm` mode 0666). Two vendor labels were also needed: `/dev/ion` as `tee_device` (keymaster maps its buffers there) and `/data/vendor/gatekeeper` as `vendor_data_tzstorage_file` (the gatekeeper TA keeps its failure counter through `qseecomd`; with the generic label the PIN read as wrong after a reboot). 2 reboots without a PIN and 2 with a PIN: unlocks every time. | release |
 | 10.8 (`25115b6`, CI `50667936084`, `p10p`/`p10q`) | ✅ **release kernel** | `CONFIG_LOCALVERSION` plus the overlay commit: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (the CI deletes the ACK `.git` first, so no `+`). The ACK is pinned to `f95350d9` (the `ack_ref` input still overrides it). Bootconfig without `androidboot.selinux=permissive`. `tools/release/mk_release_boot.py` swaps kernel and DTB into a working boot image, drops `k612.adb` and the screen console and removes the phase 1 probe-init wrapper from the ramdisk: first stage starts at 2.4 s instead of 7.2 s, and only the boot logo shows until the boot animation. | SELinux |
 | 10.9 (One UI 9 vendor) | ✅ **SELinux enforcing** | All vendor HAL domains enforcing (graphics allocator/composer, health, audio, Bluetooth, Wi-Fi, supplicant, sensors, `rmtfs`, the init shell that starts `hexagonrpcd`). Rules in `tools/selinux/vendor_enforcing_rules.cil`, found live with `ksud sepolicy patch` and checked on 4 cold boots, one of them rebuilding the firmware links as after a data wipe. Only `hal_camera_default` stays permissive: in enforcing the libcamera HAL returns malformed results with no visible denial. Sound, Wi-Fi, Bluetooth, rotation, auto-brightness, charging, USB/MTP and PIN all work in enforcing. | camera provider in enforcing |
+
+## 🟨 Phase 11: KGSL and the Adreno driver, tested on HyperOS 4 (IN PROGRESS, 2026-12-25, branch `claude/project-thread-wop87y`)
+
+Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than Mesa on the Adreno 610. One kernel serves both: Mesa by default, KGSL with `msm.skip_gpu=1 msm_kgsl.enable=1`. No proprietary file is in this repository.
+
+### 🟩 Confirmed on the tablet
+
+| Step (commit, CI run) | Result | Evidence |
+|------|--------|----------|
+| 11.1 driver (`75831c1`, `e3139d9`..`194a3bc`) | 🟩 **KGSL builds and runs on 6.12** | [qualcomm-linux/kgsl](https://github.com/qualcomm-linux/kgsl) `9ae3998` + `kgsl/patches`; patch `0028` adds the SMMU aperture SCM call, `0029` lets drm/msm drive only the display. BTF on (pahole 1.30). |
+| 11.2 old userspace (`d610924`) | 🟩 **Android UI on the Adreno driver** | It stopped at the boot logo: the 4.19 `libgsl` passes the size of the list as the size of each item and the driver answered `EFAULT`. `kgsl/patches/0007` accepts it. |
+| 11.3 UBWC (`be8e5f7`, `a3b9e5e`, run 217, boot v3) | 🟩 **compression on, image right** | Narrow layers (left column of Settings, navigation bar) were scrambled: the A610 needs `highest_bank_bit` 13, as drm/msm has, not the 14 of the 4.19 device tree. `drm_hwcomposer` patches `0004`/`0005` recognize the Qualcomm UBWC buffers. |
+| 11.4 sleep | 🟩 **same as Mesa** | 6h19 without cable: 0.22 %/h, 99.1 % suspended. |
+| 11.5 Bluetooth on HyperOS (vendor v3, no kernel change) | 🟩 **turns on by itself after a reboot** | Two causes, both in the vendor: it declares `btconfigstore@2.0` that nothing serves (`ro.vendor.bluetooth.btconfigstore=false`), and the kernel could not read `crbtfw21.tlv` (`bt_firmware` mounted with uid 1002; now uid 0 plus a sepolicy rule). |
+| 11.6 GPU clock | 🟩 **defaults kept** | Polling at 16 ms and waking up at 950 MHz gave no gain. |
+
+Late frames over the whole screen, same HyperOS 4 build and same script. The 4.19 run had been up for 9h40 and the 6.12 runs for about 30 minutes, and the vendor differs too, so small gaps mean nothing:
+
+| | 4.19 | 6.12 Mesa | 6.12 KGSL (2 series) |
+|---|---:|---:|---:|
+| Quick panel | 6.1 % | 7.1 % | 5.3 / 5.7 % |
+| Home screen | 2.5 % | 3.5 % | 2.4 / 2.3 % |
+| Scrolling Settings | 1.6 % | 1.8 % | 2.9 / 1.9 % |
+| Recents | 12.8 % | 21.0 % | 5.2 / 4.0 % |
+| Opening an app | 18.2 % | 29.4 % | 21.0 / 19.6 % |
+
+### 🟨 Built, not tested on the tablet
+
+| Step (commit, CI run) | What it does |
+|------|--------|
+| 11.7 color matrix (`7a54c72`, run 218) | The DPU driver wrote the color matrix transposed: with saturation 0 the screen was green instead of gray. Patch `0030` fixes the order. Reading mode and other diagonal matrices were not affected. |
+| 11.8 camera with KGSL (`f14a793`) | The camera does not work with the Qualcomm gralloc: the HAL expects the minigbm layout. `libcamera/patches/0031` reads the Qualcomm one. The cause comes from the code; the tablet log is still to be checked. |
+
+### ⬜ Open
+
+- HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). Being logged; cause unknown.
+- 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
+- Newer Adreno userspace, and the final choice between Mesa and KGSL.
+
+Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh` makes the test vendor from images you already have.
