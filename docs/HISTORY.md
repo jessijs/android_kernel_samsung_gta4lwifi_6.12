@@ -180,35 +180,26 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 | Recents | 12.8 % | 21.0 % | 5.2 / 4.0 % |
 | Opening an app | 18.2 % | 29.4 % | 21.0 / 19.6 % |
 
-### 🟨 Built, not tested on the tablet
+### 🟩 Proven on the tablet (first boot, CI run 219)
 
 | Step (commit, CI run) | What it does |
 |------|--------|
 | 11.7 color matrix (`7a54c72`, run 218) | The DPU driver wrote the color matrix transposed: with saturation 0 the screen was green instead of gray. Patch `0030` fixes the order. Reading mode and other diagonal matrices were not affected. |
 
-### ⬜ Open
+The tablet starts normally with this kernel and the CamX vendor, SELinux enforcing. Every part of the driver binds (CPAS, CDM, TFE, CSID, OPE, CSIPHY 0 to 2, CCI, sensors, eeproms, focus motor) and the stock CamX opens it and sends its probes.
 
-- HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). Being logged; cause unknown.
-- 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
-- Newer Adreno userspace, and the final choice between Mesa and KGSL.
+### 🟨 12.5 No sensor answered (fix in `camera/patches/0004`, not tested yet)
 
-Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
+All probes read ID 0 and Android saw no camera. The kernel log had `error power seq type 13` and `14`, always together with a CCI timeout. The board maker added four steps to the power sequence of the 4.19 kernel, 12 to 15, for the rails that a GPIO switches (VANA, VDIG, VIO, VAF). The public driver uses 12 for another regulator and refuses 13 and 14, so the sensor stayed off and held the bus. A comparison of the sensor code of the two kernels showed three more changes that the userspace depends on, and the patch brings them too:
 
-## 🟨 Phase 12: the Qualcomm camera stack (IN PROGRESS, 2026-12-25, branch `js/project-thread-t3dyj6`)
-
-Goal: run the stock camera program of the T500 (CamX, 64-bit) on 6.12, with the hardware ISP (TFE + OPE), autofocus and tuning it brings, instead of the software ISP of libcamera. The device tree in the boot image is the switch: the normal one keeps CAMSS + libcamera, `sm6115-samsung-gta4lwifi-camx.dtb` gives the cameras to the Qualcomm driver. No proprietary file is in this repository.
-
-### 🟨 Built, not tested on the tablet
-
-| Step | What it does |
-|------|--------|
-| 12.1 driver | [qualcomm-linux/camera-driver](https://github.com/qualcomm-linux/camera-driver) `6634d6a`, made for Shikra, whose camera block is the one of the SM6115 with one TFE and one CSIPHY less. `scripts/add_camera.sh` puts it in the tree; `camera/patches/0001` makes it build inside the kernel. |
-| 12.2 old userspace (`camera/patches/0002`) | The CamX of the vendor speaks the 4.19 ABI: opcodes, handles, I2C masks, link control, flash and OPE stripes differ from the public driver. |
-| 12.3 CSIPHY v2.0.1 (`camera/patches/0003`) | Register table of the 4.19 kernel for the SM6115 PHY. The old ABI has the lane mask where the new one has a reserved field, and counts the clock lane in the lane assignment. |
-| 12.4 device tree | Sensors, eeproms and focus motor of the T500 with the values of the 4.19 overlay. The rails are GPIOs that the driver toggles, so one dummy regulator stands for all of them. CX is the parent of the camera GDSC, for the OPP votes to reach it. The OPE stays at one rate, because the slower ones reprogram GPLL8 while it runs (see patch `0015`). |
+- the calibration data is inside the S5K4H7 and the Hi-556, and the kernel has to write registers to unlock it;
+- two makers build the S5K4H7 module with the same chip ID, and the calibration data tells which one it is;
+- the CN3927E focus motor takes its position in two bytes that the kernel packs.
 
 ### ⬜ Open
 
-- Everything on hardware, in this order: boot with the driver on, sensors recognized, preview, photo, focus, video, sleep, SELinux.
+- In this order: sensors recognized, preview, photo, focus, video, sleep, SELinux.
+- Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
+- The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
 
 Tools (`tools/camera_qcom`): `build_vendor_camx.sh` puts the 64-bit CamX files in the KGSL test vendor, `mkboot_camx.py` makes the test boot from a CI artifact, `grava_camx.py` flashes both or goes back, `cam_confere.sh` is the first check on the tablet.
