@@ -1,0 +1,36 @@
+From a7dbe699b8b1c7dafe82ff61027cbe91e8baa0c4 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 15:21:58 +0000
+Subject: [PATCH] kgsl: use 13 as the highest bank bit of the A610
+
+Compressed layers on the display came out with their tiles in the wrong
+order when their pitch is a multiple of the bank swizzle, such as the
+navigation bar (71x2000, pitch 512). The GPU was set up for 14, the
+qcom,highest-bank-bit of the 4.19 device tree. drm/msm hit the same on
+SM6115 and uses 13, see mainline commit 6a0dbcd20ef2 ("drm/msm/a6xx: set
+highest_bank_bit to 13 for a610").
+---
+ adreno-gpulist.h | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/adreno-gpulist.h b/adreno-gpulist.h
+index b768acb8..f5142a96 100644
+--- a/adreno-gpulist.h
++++ b/adreno-gpulist.h
+@@ -1537,7 +1537,12 @@ static const struct adreno_a6xx_core adreno_gpu_core_a610 = {
+ 		.gmem_size = (SZ_128K + SZ_4K),
+ 		.bus_width = 32,
+ 		.snapshot_size = SZ_1M,
+-		.highest_bank_bit = 14,
++		/*
++		 * The 4.19 device tree says 14, but the display controller,
++		 * as drm/msm sets it up, reads the UBWC tiles of narrow
++		 * layers in the order of 13. drm/msm uses 13 on the A610 too.
++		 */
++		.highest_bank_bit = 13,
+ 		.chipid = 0x06010000,
+ 		.speedbins = KGSL_SPEEDBINS(
+ 			{ 0,   0 },
+-- 
+2.43.0
+
