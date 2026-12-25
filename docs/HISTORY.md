@@ -209,17 +209,19 @@ Goal: run the stock camera program of the T500 (CamX, 64-bit) on 6.12, with the 
 
 The tablet starts normally with this kernel and the CamX vendor, SELinux enforcing. Every part of the driver binds (CPAS, CDM, TFE, CSID, OPE, CSIPHY 0 to 2, CCI, sensors, eeproms, focus motor) and the stock CamX opens it and sends its probes.
 
-### 🟨 12.5 No sensor answered (fix in `camera/patches/0004`, not tested yet)
+### 🟩 12.5 Both sensors answer (`camera/patches/0004`, CI run 222)
 
-All probes read ID 0 and Android saw no camera. The kernel log had `error power seq type 13` and `14`, always together with a CCI timeout. The board maker added four steps to the power sequence of the 4.19 kernel, 12 to 15, for the rails that a GPIO switches (VANA, VDIG, VIO, VAF). The public driver uses 12 for another regulator and refuses 13 and 14, so the sensor stayed off and held the bus. A comparison of the sensor code of the two kernels showed three more changes that the userspace depends on, and the patch brings them too:
+On the first boot all probes read ID 0 and Android saw no camera. The kernel log had `error power seq type 13` and `14`, always together with a CCI timeout. The board maker added four steps to the power sequence of the 4.19 kernel, 12 to 15, for the rails that a GPIO switches (VANA, VDIG, VIO, VAF). The public driver uses 12 for another regulator and refuses 13 and 14, so the sensor stayed off and held the bus. A comparison of the sensor code of the two kernels showed three more changes that the userspace depends on, and the patch brings them too:
 
 - the calibration data is inside the S5K4H7 and the Hi-556, and the kernel has to write registers to unlock it;
 - two makers build the S5K4H7 module with the same chip ID, and the calibration data tells which one it is;
 - the CN3927E focus motor takes its position in two bytes that the kernel packs.
 
+With the patch Android lists both cameras: the S5K4H7 (Dongci module, 3264x2448) and the Hi-556 (2592x1944). The rear calibration is read, 896 bytes, and the camera service no longer restarts.
+
 ### ⬜ Open
 
-- In this order: sensors recognized, preview, photo, focus, video, sleep, SELinux.
+- In this order: preview, photo, focus, video, sleep, SELinux.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
 - The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
 
