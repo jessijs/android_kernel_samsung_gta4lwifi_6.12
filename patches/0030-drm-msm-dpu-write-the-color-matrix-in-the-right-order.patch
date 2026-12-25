@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 18:40:00 +0000
+Subject: [PATCH] drm/msm/dpu: write the color matrix in the right order
+
+The CTM is row-major: matrix[1] is how much of the green input goes to the
+red output. The driver put it in the coefficient of the red input for the
+green output, so the matrix reached the PCC block transposed. Only diagonal
+matrices came out right. With saturation 0 the screen was green instead of
+gray, since each output got its own weight times the sum of the inputs.
+
+The register order is the one of sde_setup_dspp_pccv4() in the 4.19 driver.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index ecd595215..b9db6b598 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -749,15 +749,15 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
+ 		return;
+ 
+ 	cfg->r.r = CONVERT_S3_15(ctm->matrix[0]);
+-	cfg->g.r = CONVERT_S3_15(ctm->matrix[1]);
+-	cfg->b.r = CONVERT_S3_15(ctm->matrix[2]);
++	cfg->r.g = CONVERT_S3_15(ctm->matrix[1]);
++	cfg->r.b = CONVERT_S3_15(ctm->matrix[2]);
+ 
+-	cfg->r.g = CONVERT_S3_15(ctm->matrix[3]);
++	cfg->g.r = CONVERT_S3_15(ctm->matrix[3]);
+ 	cfg->g.g = CONVERT_S3_15(ctm->matrix[4]);
+-	cfg->b.g = CONVERT_S3_15(ctm->matrix[5]);
++	cfg->g.b = CONVERT_S3_15(ctm->matrix[5]);
+ 
+-	cfg->r.b = CONVERT_S3_15(ctm->matrix[6]);
+-	cfg->g.b = CONVERT_S3_15(ctm->matrix[7]);
++	cfg->b.r = CONVERT_S3_15(ctm->matrix[6]);
++	cfg->b.g = CONVERT_S3_15(ctm->matrix[7]);
+ 	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
+ }
+ 
+-- 
+2.43.0
