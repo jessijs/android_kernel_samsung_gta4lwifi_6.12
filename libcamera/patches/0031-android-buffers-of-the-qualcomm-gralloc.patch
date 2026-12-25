@@ -12,10 +12,10 @@ index fd375134..b05bdd2b 100644
      'pub_key.h',
 diff --git a/include/libcamera/internal/nv12_layout.h b/include/libcamera/internal/nv12_layout.h
 new file mode 100644
-index 00000000..5e8f2a7c
+index 00000000..5f2c2282
 --- /dev/null
 +++ b/include/libcamera/internal/nv12_layout.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,29 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * gta4lwifi: stride of the NV12 buffers of the Android gralloc
@@ -29,36 +29,19 @@ index 00000000..5e8f2a7c
 +namespace libcamera {
 +
 +/*
-+ * A FrameBuffer carries plane offsets but no strides. Packed buffers have the
-+ * UV plane right after width * height; the Android ones (minigbm msm and the
-+ * Qualcomm gralloc) align the stride to 128 and the scanlines to 32. Try that
-+ * before any other alignment: 720x480 also fits a stride of 720 with 512
-+ * lines, which skews the picture.
++ * A FrameBuffer carries plane offsets and lengths but no strides, and the
++ * alignment depends on the gralloc: minigbm uses 128x32 and the Qualcomm one
++ * 512x512. Our buffers (CameraBuffer and the internal ones) make the UV plane
++ * exactly height / 2 lines long, so the stride comes from its length.
 + */
 +static inline unsigned int nv12Stride(const FrameBuffer &fb, const Size &size)
 +{
-+	if (fb.planes().size() < 2 || !size.width || !size.height)
++	const unsigned int lines = (size.height + 1) / 2;
++	if (fb.planes().size() < 2 || !lines)
 +		return size.width;
 +
-+	const unsigned int uvOff = fb.planes()[1].offset - fb.planes()[0].offset;
-+	if (uvOff == size.width * size.height)
-+		return size.width;
-+
-+	const auto fits = [&](unsigned int align) -> unsigned int {
-+		const unsigned int s = (size.width + align - 1) & ~(align - 1);
-+		return uvOff % s == 0 && uvOff / s >= size.height &&
-+		       uvOff / s < size.height + 64 ? s : 0;
-+	};
-+
-+	if (const unsigned int s = fits(128); s)
-+		return s;
-+
-+	for (unsigned int align = 1; align <= 1024; align <<= 1) {
-+		if (const unsigned int s = fits(align); s)
-+			return s;
-+	}
-+
-+	return size.width;
++	const unsigned int stride = fb.planes()[1].length / lines;
++	return stride >= size.width ? stride : size.width;
 +}
 +
 +} /* namespace libcamera */
@@ -212,7 +195,7 @@ index 0a49ee0f..a42afbe8 100644
  	const unsigned int tw = targetSize.width;
  	const unsigned int th = targetSize.height;
 diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
-index a2b40236..93e8e51a 100644
+index a2b40236..eca53732 100644
 --- a/src/android/mm/generic_camera_buffer.cpp
 +++ b/src/android/mm/generic_camera_buffer.cpp
 @@ -11,6 +11,7 @@
@@ -223,10 +206,13 @@ index a2b40236..93e8e51a 100644
  
  #include "libcamera/internal/formats.h"
  #include "libcamera/internal/mapped_framebuffer.h"
-@@ -138,7 +139,41 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+@@ -138,7 +139,44 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
  			planeInfo_[i].offset = d[9 + i];
  			planeInfo_[i].size = d[13 + i];
  		}
++		/* No padding lines in the UV plane, see nv12Stride(). */
++		if (numPlanes == 2)
++			planeInfo_[1].size = planeInfo_[1].stride * ((size.height + 1) / 2);
 +		return;
  	}
 +

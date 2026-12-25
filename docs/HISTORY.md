@@ -184,7 +184,7 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 | Step (commit, CI run) | What it does |
 |------|--------|
 | 11.7 color matrix (`7a54c72`, run 218) | The DPU driver wrote the color matrix transposed: with saturation 0 the screen was green instead of gray. Patch `0030` fixes the order. Reading mode and other diagonal matrices were not affected. |
-| 11.8 camera with KGSL (`f14a793`) | The camera does not work with the Qualcomm gralloc: the HAL expects the minigbm layout. `libcamera/patches/0031` reads the Qualcomm one. The cause comes from the code; the tablet log is still to be checked. |
+| 11.8 camera with KGSL | Two faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. |
 
 ### ⬜ Open
 
