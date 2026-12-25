@@ -21,6 +21,8 @@ env:
   # pinned android16-6.12 commit, so pushes and releases build the same base
   ACK_REF: ${{ github.event.inputs.ack_ref || 'f95350d9befd69a37e0482000cbd75b0aec99835' }}
   KSUN_REF: v3.4.2
+  # qualcomm-linux/kgsl, gfx-kernel.le.0.0 (off at boot, see configs/gta4lwifi.fragment)
+  KGSL_REF: 9ae39989ab1fe8e2bbcbd5245a0dc1e353e72473
   ARCH: arm64
   LLVM: "1"
   KBUILD_BUILD_USER: jessijs
@@ -53,8 +55,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm bc bison flex libssl-dev \
             libelf-dev libdw-dev libclang-dev ccache device-tree-compiler gcc-aarch64-linux-gnu \
-            python3 cpio lz4 >/dev/null
+            python3 cpio lz4 dwarves >/dev/null
           clang --version | head -1
+          pahole --version
 
       - name: Install Rust toolchain + bindgen (Rust ashmem)
         env:
@@ -83,13 +86,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**') }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**') }}
           restore-keys: |
             ccache-gta4lwifi-${{ env.ACK_SHA }}-
             ccache-gta4lwifi-
 
       - name: Apply overlay (patches, dts, config)
         run: overlay/scripts/apply_overlay.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay"
+
+      - name: Add KGSL (${{ env.KGSL_REF }})
+        run: overlay/scripts/add_kgsl.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay" "$KGSL_REF"
 
       - name: Add KernelSU-Next (${{ env.KSUN_REF }})
         run: |
@@ -130,7 +136,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**') }}-${{ github.run_id }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**') }}-${{ github.run_id }}
 
       - name: Build static busybox (k612 USB shell)
         env:

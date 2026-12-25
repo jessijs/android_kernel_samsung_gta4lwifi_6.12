@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:12:20 +0000
+Subject: [PATCH] kgsl: iommu: keep the firmware SMMU aperture when it cannot
+ be set
+
+Without the SCM call and without a register list the GPU start failed.
+drm/msm before v6.13 never sets the aperture and works on SM6115.
+---
+ kgsl_iommu.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/kgsl_iommu.c b/kgsl_iommu.c
+index baaa4066..de811091 100644
+--- a/kgsl_iommu.c
++++ b/kgsl_iommu.c
+@@ -1901,6 +1901,15 @@ static int kgsl_iommu_set_aperture(struct kgsl_device *device)
+ 	/* Use the catalog to set the SMMU aperture only if the SCM call is not available */
+ 	if (!_kgsl_smmu_aperture_scm_available()) {
+ 		ret = device->ftbl->set_smmu_aperture(device);
++		if (ret == -ENODEV) {
++			/*
++			 * No register list either: go on with the aperture that
++			 * the firmware left, as drm/msm does before v6.13.
++			 */
++			dev_warn(&device->pdev->dev,
++				"No way to set the SMMU aperture, keeping the firmware one\n");
++			ret = 0;
++		}
+ 		if (ret) {
+ 			dev_err(&device->pdev->dev,
+ 				"Unable to set the SMMU aperture without the SCM call: %d\n", ret);
+-- 
+2.43.0
+

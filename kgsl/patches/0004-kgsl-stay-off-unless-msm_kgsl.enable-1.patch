@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:12:20 +0000
+Subject: [PATCH] kgsl: stay off unless msm_kgsl.enable=1
+
+One kernel serves both userspaces: Mesa on drm/msm (default) and the
+Adreno blobs on KGSL.
+---
+ adreno.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/adreno.c b/adreno.c
+index c6c4d607..93af9642 100644
+--- a/adreno.c
++++ b/adreno.c
+@@ -5084,10 +5084,17 @@ static struct platform_driver adreno_platform_driver = {
+ 	}
+ };
+ 
++static bool kgsl_enable;
++module_param_named(enable, kgsl_enable, bool, 0444);
++MODULE_PARM_DESC(enable, "Drive the GPU with KGSL (needs msm.skip_gpu=1); 0 leaves it to drm/msm (default)");
++
+ static int __init kgsl_3d_init(void)
+ {
+ 	int ret;
+ 
++	if (!kgsl_enable)
++		return -ENODEV;
++
+ 	ret = kgsl_core_init();
+ 	if (ret)
+ 		return ret;
+-- 
+2.43.0
+
