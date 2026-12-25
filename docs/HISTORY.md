@@ -169,6 +169,7 @@ Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than
 | 11.5 Bluetooth on HyperOS (vendor v3, no kernel change) | 🟩 **turns on by itself after a reboot** | Two causes, both in the vendor: it declares `btconfigstore@2.0` that nothing serves (`ro.vendor.bluetooth.btconfigstore=false`), and the kernel could not read `crbtfw21.tlv` (`bt_firmware` mounted with uid 1002; now uid 0 plus a sepolicy rule). |
 | 11.6 GPU clock | 🟩 **defaults kept** | Polling at 16 ms and waking up at 950 MHz gave no gain. |
 | 11.8 camera with KGSL (`1d9bc04`, libcamera run 45) | 🟩 **both cameras work** (loaded in memory; vendor v4 built with it, not flashed) | Three faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. (3) With patch `0030` the app closed on opening the camera: 2592x1936 was taken as a size the ISP can make, and `configureStreams` failed. `0033` maps it to the native size. Checked with Aperture: preview and one photo per camera, switching, closing and reopening; no crash. Photos come out at the native 2584x1944 and 3256x2448. Rear focus on a still tablet and video not checked yet. |
+| 11.9 GPU in the browser | 🟩 **Firefox renders on the GPU** | `about:support` read by Joao: compositing WebRender, WebGL 1 renderer Qualcomm Adreno 610. He says it used software rendering before. |
 
 Late frames over the whole screen, same HyperOS 4 build and same script. The 4.19 run had been up for 9h40 and the 6.12 runs for about 30 minutes, and the vendor differs too, so small gaps mean nothing:
 
@@ -188,7 +189,7 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 
 ### ⬜ Open
 
-- HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). Being logged; cause unknown.
+- HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). It did not show up in 2h18 of logging on 6.12 (only the swap grew); that log is the reference for the good state. Cause unknown.
 - 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
 - The GPU governor is `simple_ondemand` (50 ms). The `msm-adreno-tz` of 4.19 (10 ms, decided by TrustZone) is not in the public KGSL; porting it needs the DCVS SCM calls. No need seen so far.
 - Newer Adreno userspace, and the final choice between Mesa and KGSL.
