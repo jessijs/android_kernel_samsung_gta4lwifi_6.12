@@ -23,6 +23,7 @@ env:
   KSUN_REF: v3.4.2
   # qualcomm-linux/kgsl, gfx-kernel.le.0.0 (off at boot, see configs/gta4lwifi.fragment)
   KGSL_REF: 9ae39989ab1fe8e2bbcbd5245a0dc1e353e72473
+  PAHOLE_REF: v1.30
   ARCH: arm64
   LLVM: "1"
   KBUILD_BUILD_USER: jessijs
@@ -55,8 +56,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm bc bison flex libssl-dev \
             libelf-dev libdw-dev libclang-dev ccache device-tree-compiler gcc-aarch64-linux-gnu \
-            python3 cpio lz4 dwarves >/dev/null
+            python3 cpio lz4 cmake zlib1g-dev >/dev/null
           clang --version | head -1
+
+      # BTF of a kernel with Rust code needs a newer pahole than Ubuntu's 1.25
+      - name: Build pahole (${{ env.PAHOLE_REF }})
+        run: |
+          git clone -q --depth 1 --branch "$PAHOLE_REF" --recurse-submodules --shallow-submodules https://github.com/acmel/dwarves "$RUNNER_TEMP/dwarves"
+          cmake -S "$RUNNER_TEMP/dwarves" -B "$RUNNER_TEMP/dwarves/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib >/dev/null
+          make -s -C "$RUNNER_TEMP/dwarves/build" -j"$(nproc)" >/dev/null
+          sudo make -s -C "$RUNNER_TEMP/dwarves/build" install >/dev/null
+          sudo ldconfig
           pahole --version
 
       - name: Install Rust toolchain + bindgen (Rust ashmem)
@@ -128,7 +138,11 @@ jobs:
           # KernelSU-Next includes the generated security/selinux/flask.h
           make O=out CC="ccache clang" -j"$(nproc)" security/selinux/
           make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb 2>&1 | tee ../build.log | grep -E "error|Error|ERROR|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
-          test -f out/arch/arm64/boot/Image.gz
+          if [ ! -f out/arch/arm64/boot/Image.gz ]; then
+            echo "=== end of build.log ==="
+            grep -v '^  [A-Z]' ../build.log | tail -n 60
+            exit 1
+          fi
           ccache -s
 
       - name: Save ccache
