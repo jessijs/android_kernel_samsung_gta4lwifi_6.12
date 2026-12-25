@@ -1,0 +1,33 @@
+From 61eb23473360bd674f5099d9a0f03058a68df234 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:55:58 +0000
+Subject: [PATCH] kgsl: rename the functions that drm/msm also defines
+
+---
+ Kbuild | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/Kbuild b/Kbuild
+index ee4b511c..d808e30d 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -82,6 +82,16 @@ ccflags-y += -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include
+ # that only some configurations use and globals without a prototype
+ ccflags-y += -Wno-error
+ 
++# drm/msm is built in too and has functions with the same names
++ccflags-y += -Da6xx_gmu_gx_is_on=kgsl_a6xx_gmu_gx_is_on \
++	-Da6xx_gmu_remove=kgsl_a6xx_gmu_remove \
++	-Da6xx_gmu_sptprac_is_on=kgsl_a6xx_gmu_sptprac_is_on \
++	-Da6xx_gmu_wait_for_idle=kgsl_a6xx_gmu_wait_for_idle \
++	-Da6xx_hfi_init=kgsl_a6xx_hfi_init \
++	-Da6xx_hfi_start=kgsl_a6xx_hfi_start \
++	-Da6xx_hfi_stop=kgsl_a6xx_hfi_stop \
++	-Dadreno_zap_shader_load=kgsl_adreno_zap_shader_load
++
+ obj-$(CONFIG_QCOM_KGSL) += msm_kgsl.o
+ 
+ msm_kgsl-y = \
+-- 
+2.43.0
+
