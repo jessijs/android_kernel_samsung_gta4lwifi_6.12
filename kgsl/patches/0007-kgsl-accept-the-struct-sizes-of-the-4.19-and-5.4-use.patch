@@ -1,0 +1,130 @@
+From 48f29ca16ed3a109475a8774e5c2844bbba5549b Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 07:51:26 +0000
+Subject: [PATCH] kgsl: accept the struct sizes of the 4.19 and 5.4 userspace
+
+copy_struct_from_user() fails when the bytes past the kernel struct are not
+zero. The old Adreno libraries pass the size of the whole list as the size of
+one entry, so every IOCTL_KGSL_GPU_COMMAND with more than one entry in a list
+failed with -EFAULT and later waits on its timestamp never ended. Copy like
+the kgsl_copy_from_user() of those drivers did.
+---
+ kgsl.c         |  8 ++++----
+ kgsl_drawobj.c |  6 +++---
+ kgsl_util.h    | 24 ++++++++++++++++++++++++
+ 3 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/kgsl.c b/kgsl.c
+index 1eb2fad3..3d4713f8 100644
+--- a/kgsl.c
++++ b/kgsl.c
+@@ -2794,7 +2794,7 @@ static long gpuobj_free_on_timestamp(struct kgsl_device_private *dev_priv,
+ 	struct kgsl_context *context;
+ 	long ret;
+ 
+-	if (copy_struct_from_user(&event, sizeof(event),
++	if (kgsl_copy_from_user(&event, sizeof(event),
+ 		u64_to_user_ptr(param->priv), param->len))
+ 		return -EFAULT;
+ 
+@@ -2836,7 +2836,7 @@ static long gpuobj_free_on_fence(struct kgsl_device_private *dev_priv,
+ 	if (!kgsl_mem_entry_set_pend(entry))
+ 		return -EBUSY;
+ 
+-	if (copy_struct_from_user(&event, sizeof(event),
++	if (kgsl_copy_from_user(&event, sizeof(event),
+ 		u64_to_user_ptr(param->priv), param->len)) {
+ 		kgsl_mem_entry_unset_pend(entry);
+ 		return -EFAULT;
+@@ -3191,7 +3191,7 @@ static long _gpuobj_map_dma_buf(struct kgsl_device *device,
+ 		SET_FLAG(KGSL_MEMDESC_SECURE, &entry->memdesc.priv);
+ 	}
+ 
+-	if (copy_struct_from_user(&buf, sizeof(buf),
++	if (kgsl_copy_from_user(&buf, sizeof(buf),
+ 		u64_to_user_ptr(param->priv), param->priv_len))
+ 		return -EFAULT;
+ 
+@@ -3911,7 +3911,7 @@ long kgsl_ioctl_gpuobj_sync(struct kgsl_device_private *dev_priv,
+ 	ptr = u64_to_user_ptr(param->objs);
+ 
+ 	for (i = 0; i < param->count; i++) {
+-		ret = copy_struct_from_user(&objs[i], sizeof(*objs), ptr,
++		ret = kgsl_copy_from_user(&objs[i], sizeof(*objs), ptr,
+ 			param->obj_len);
+ 		if (ret)
+ 			goto out;
+diff --git a/kgsl_drawobj.c b/kgsl_drawobj.c
+index d42da56d..7e7bccbb 100644
+--- a/kgsl_drawobj.c
++++ b/kgsl_drawobj.c
+@@ -1483,7 +1483,7 @@ int kgsl_drawobj_cmd_add_cmdlist(struct kgsl_device *device,
+ 		return ret;
+ 
+ 	for (i = 0; i < count; i++) {
+-		if (copy_struct_from_user(&obj, sizeof(obj), ptr, size))
++		if (kgsl_copy_from_user(&obj, sizeof(obj), ptr, size))
+ 			return -EFAULT;
+ 
+ 		/* Sanity check the flags */
+@@ -1522,7 +1522,7 @@ int kgsl_drawobj_cmd_add_memlist(struct kgsl_device *device,
+ 		return ret;
+ 
+ 	for (i = 0; i < count; i++) {
+-		if (copy_struct_from_user(&obj, sizeof(obj), ptr, size))
++		if (kgsl_copy_from_user(&obj, sizeof(obj), ptr, size))
+ 			return -EFAULT;
+ 
+ 		if (!(obj.flags & KGSL_OBJLIST_MEMOBJ)) {
+@@ -1600,7 +1600,7 @@ int kgsl_drawobj_sync_add_synclist(struct kgsl_device *device,
+ 		return -ENOMEM;
+ 
+ 	for (i = 0; i < count; i++) {
+-		if (copy_struct_from_user(&syncpoint, sizeof(syncpoint), ptr, size))
++		if (kgsl_copy_from_user(&syncpoint, sizeof(syncpoint), ptr, size))
+ 			return -EFAULT;
+ 
+ 		sync.type = syncpoint.type;
+diff --git a/kgsl_util.h b/kgsl_util.h
+index 3b5d8ead..193a206a 100644
+--- a/kgsl_util.h
++++ b/kgsl_util.h
+@@ -7,6 +7,7 @@
+ #ifndef _KGSL_UTIL_H_
+ #define _KGSL_UTIL_H_
+ 
++#include <linux/uaccess.h>
+ #include <linux/version.h>
+ 
+ #define KGSL_DRIVER "kgsl_driver"
+@@ -388,4 +389,27 @@ int cmp_u32(const void *first, const void *second);
+ #define kgsl_kthread_run_worker kthread_create_worker
+ #endif
+ 
++/**
++ * kgsl_copy_from_user - copy a user struct whose size depends on its version
++ * @dest: kernel struct
++ * @ksize: size of the kernel struct
++ * @src: user pointer
++ * @usize: size of the struct according to userspace
++ *
++ * Unlike copy_struct_from_user(), ignore whatever comes after @ksize: the
++ * userspace of the 4.19 and 5.4 drivers passes the size of the whole list as
++ * the size of one entry, so the extra bytes are the next entry.
++ */
++static inline int kgsl_copy_from_user(void *dest, size_t ksize,
++		const void __user *src, size_t usize)
++{
++	size_t size = min(ksize, usize);
++
++	if (!size)
++		return -EINVAL;
++
++	memset(dest, 0, ksize);
++	return copy_from_user(dest, src, size) ? -EFAULT : 0;
++}
++
+ #endif
+-- 
+2.43.0
+
