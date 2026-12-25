@@ -10,6 +10,7 @@ No tablet: HyperOS 4, boot KGSL v3 (`a3b9e5e`, run 217) e vendor KGSL v3. Tudo e
 - 🟩 Bluetooth da HyperOS liga sozinho após reiniciar (vendor v3).
 - 🟨 Matriz de cor do display (patch `0030`, run 218): compilada, não gravada.
 - 🟩 Câmera no KGSL (`libcamera/patches/0031` a `0033`): frontal e traseira funcionam, por enquanto só em memória. Falta entrar no vendor v4 e conferir foco traseiro e vídeo.
+- ⬜ Câmera traseira menos ágil que a frontal (Joao, 25/12): rever fluidez da prévia e foco, depois da lentidão e do vendor v4.
 - ⬜ HyperOS fica lenta com o tempo de uso, no 4.19 e no 6.12: registro em andamento, causa desconhecida.
 - ⬜ Reforço do processador no toque, blobs Adreno mais novos e escolha final entre Mesa e KGSL.
 
