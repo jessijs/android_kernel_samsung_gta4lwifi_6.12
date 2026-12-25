@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 21:41:25 +0000
+Subject: [PATCH] camera: speak the ABI of the 4.19 bengal userspace
+
+CamX of the SM-T500 was built against techpack/camera-bengal. Go back to its
+values where the new headers moved on: common opcode max and QUERY_CAP_V2,
+128 handles in sched_request v2, no mask in the i2c random write payload,
+three flash LEDs, 48 OPE stripes (the size of the T500 build), and the
+LINK_CONTROL command without init_timeout[].
+---
+ camera/drivers/cam_req_mgr/cam_req_mgr_dev.c  | 29 +++++++++++++++----
+ .../cam_sensor_utils/cam_sensor_util.c        |  2 +-
+ camera/include/uapi/camera/media/cam_defs.h   |  4 +--
+ camera/include/uapi/camera/media/cam_ope.h    |  2 +-
+ .../include/uapi/camera/media/cam_req_mgr.h   |  2 +-
+ camera/include/uapi/camera/media/cam_sensor.h |  3 +-
+ 6 files changed, 30 insertions(+), 12 deletions(-)
+
+diff --git a/camera/drivers/cam_req_mgr/cam_req_mgr_dev.c b/camera/drivers/cam_req_mgr/cam_req_mgr_dev.c
+index b7491014..1f8ccdd8 100644
+--- a/camera/drivers/cam_req_mgr/cam_req_mgr_dev.c
++++ b/camera/drivers/cam_req_mgr/cam_req_mgr_dev.c
+@@ -760,12 +760,31 @@ static long cam_private_ioctl(struct file *file, void *fh,
+ 		}
+ 		break;
+ 	case CAM_REQ_MGR_LINK_CONTROL: {
+-		struct cam_req_mgr_link_control cmd;
+-
+-		if (k_ioctl->size != sizeof(cmd))
++		struct cam_req_mgr_link_control cmd = {0};
++		/* 4.19 userspace: same layout without init_timeout[] */
++		struct {
++			__s32 ops;
++			__s32 session_hdl;
++			__s32 num_links;
++			__s32 reserved;
++			__s32 link_hdls[MAX_LINKS_PER_SESSION];
++		} legacy;
++
++		if (k_ioctl->size == sizeof(legacy)) {
++			if (copy_from_user(&legacy,
++				u64_to_user_ptr(k_ioctl->handle),
++				sizeof(legacy))) {
++				rc = -EFAULT;
++				break;
++			}
++			cmd.ops = legacy.ops;
++			cmd.session_hdl = legacy.session_hdl;
++			cmd.num_links = legacy.num_links;
++			memcpy(cmd.link_hdls, legacy.link_hdls,
++				sizeof(cmd.link_hdls));
++		} else if (k_ioctl->size != sizeof(cmd)) {
+ 			return -EINVAL;
+-
+-		if (copy_from_user(&cmd,
++		} else if (copy_from_user(&cmd,
+ 			u64_to_user_ptr(k_ioctl->handle),
+ 			sizeof(struct cam_req_mgr_link_control))) {
+ 			rc = -EFAULT;
+diff --git a/camera/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c b/camera/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
+index 11076c7c..9154d254 100644
+--- a/camera/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
++++ b/camera/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
+@@ -667,7 +667,7 @@ static int cam_sensor_handle_read_append_write(
+ 		i2c_list->i2c_settings.reg_setting[cnt].reg_data =
+ 			cam_cmd_i2c_rd_append_wr->random_wr_payload[cnt].reg_data;
+ 		i2c_list->i2c_settings.reg_setting[cnt].data_mask =
+-			cam_cmd_i2c_rd_append_wr->random_wr_payload[cnt].mask;
++			0;
+ 	}
+ 	*offset = cnt;
+ 	*list = &(i2c_list->list);
+diff --git a/camera/include/uapi/camera/media/cam_defs.h b/camera/include/uapi/camera/media/cam_defs.h
+index 0a61545e..d150f3f9 100644
+--- a/camera/include/uapi/camera/media/cam_defs.h
++++ b/camera/include/uapi/camera/media/cam_defs.h
+@@ -22,8 +22,8 @@
+ #define CAM_RELEASE_DEV                         (CAM_COMMON_OPCODE_BASE + 0x6)
+ #define CAM_SD_SHUTDOWN                         (CAM_COMMON_OPCODE_BASE + 0x7)
+ #define CAM_FLUSH_REQ                           (CAM_COMMON_OPCODE_BASE + 0x8)
+-#define CAM_QUERY_CAP_V2                        (CAM_COMMON_OPCODE_BASE + 0x9)
+-#define CAM_COMMON_OPCODE_MAX                   (CAM_COMMON_OPCODE_BASE + 0xa)
++#define CAM_QUERY_CAP_V2 (CAM_COMMON_OPCODE_BASE_v2 + 0x10)
++#define CAM_COMMON_OPCODE_MAX (CAM_COMMON_OPCODE_BASE + 0x9)
+ 
+ #define CAM_COMMON_OPCODE_BASE_v2           0x150
+ #define CAM_ACQUIRE_HW                      (CAM_COMMON_OPCODE_BASE_v2 + 0x1)
+diff --git a/camera/include/uapi/camera/media/cam_ope.h b/camera/include/uapi/camera/media/cam_ope.h
+index b4e3d2c2..c577b714 100644
+--- a/camera/include/uapi/camera/media/cam_ope.h
++++ b/camera/include/uapi/camera/media/cam_ope.h
+@@ -74,7 +74,7 @@
+ #define OPE_MAX_IO_BUFS                     (OPE_OUT_RES_MAX + OPE_IN_RES_MAX)
+ #define OPE_MAX_PASS                        1
+ #define OPE_MAX_PLANES                      2
+-#define OPE_MAX_STRIPES                     64
++#define OPE_MAX_STRIPES                     48
+ #define OPE_MAX_BATCH_SIZE                  16
+ 
+ /**
+diff --git a/camera/include/uapi/camera/media/cam_req_mgr.h b/camera/include/uapi/camera/media/cam_req_mgr.h
+index 5880b701..83f84d68 100644
+--- a/camera/include/uapi/camera/media/cam_req_mgr.h
++++ b/camera/include/uapi/camera/media/cam_req_mgr.h
+@@ -47,7 +47,7 @@
+  * It includes both session and device handles
+  */
+ #define CAM_REQ_MGR_MAX_HANDLES           64
+-#define CAM_REQ_MGR_MAX_HANDLES_V2        256
++#define CAM_REQ_MGR_MAX_HANDLES_V2 128
+ #define MAX_LINKS_PER_SESSION             2
+ 
+ /* Interval for cam_info_rate_limit_custom() */
+diff --git a/camera/include/uapi/camera/media/cam_sensor.h b/camera/include/uapi/camera/media/cam_sensor.h
+index dac5ea41..004484f6 100644
+--- a/camera/include/uapi/camera/media/cam_sensor.h
++++ b/camera/include/uapi/camera/media/cam_sensor.h
+@@ -12,7 +12,7 @@
+ #include <media/cam_defs.h>
+ 
+ #define CAM_SENSOR_PROBE_CMD      (CAM_COMMON_OPCODE_MAX + 1)
+-#define CAM_FLASH_MAX_LED_TRIGGERS 2
++#define CAM_FLASH_MAX_LED_TRIGGERS 3
+ #define MAX_OIS_NAME_SIZE 32
+ #define MAX_OIS_FW_COUNT  2
+ #define CAM_CSIPHY_SECURE_MODE_ENABLED 1
+@@ -624,7 +624,6 @@ struct i2c_rdwr_header {
+ struct i2c_random_wr_payload {
+ 	__u32     reg_addr;
+ 	__u32     reg_data;
+-	__u32     mask;
+ } __attribute__((packed));
+ 
+ /**
+-- 
+2.43.0
+

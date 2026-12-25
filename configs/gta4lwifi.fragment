@@ -272,6 +272,10 @@ CONFIG_VIDEO_S5K4H7=y
 CONFIG_VIDEO_DW9714=y
 # Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
 CONFIG_VIDEO_HI556=y
+# Qualcomm Spectra camera driver, for the vendor's CamX (camera/, added by
+# scripts/add_camera.sh). It does nothing unless the device tree has the
+# qcom,camera node, which only sm6115-samsung-gta4lwifi-camx.dtb does
+CONFIG_QCOM_SPECTRA_CAMERA=y
 # Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not
 # overwritten in the first 30 s of boot
 CONFIG_LOG_BUF_SHIFT=21

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 21:41:25 +0000
+Subject: [PATCH] camera: build inside the 6.12 kernel tree
+
+CONFIG_QCOM_SPECTRA_CAMERA comes from Kconfig, the paths come from the tree
+that is being built, and cam_compat.h follows the 6.12 API.
+---
+ Kbuild              | 10 ++++++----
+ common/cam_compat.h |  5 +++++
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/Kbuild b/Kbuild
+index 8ed41889..2b2f96b3 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -1,8 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
+-$(info "CAMERA_KERNEL_ROOT is: $(CAMERA_KERNEL_ROOT)")
+-$(info "KERNEL_ROOT is: $(KERNEL_ROOT)")
+-$(info "CAMERA_ARCH is: $(CAMERA_ARCH)")
++# Built inside the kernel tree: Shikra is the SoC with the camera hardware of
++# the SM6115 (TFE/CSID 530, OPE, CDM 2.0)
++CAMERA_KERNEL_ROOT := $(src)
++CAMERA_ARCH := shikra
++ccflags-y += -Wno-format-truncation
+ 
+ # Include Architecture configurations
+ ifdef CAMERA_ARCH
+@@ -679,6 +681,6 @@ camera_$(CAMERA_ARCH)-$(CONFIG_SPECTRA_SENSOR_SYSFS_UTIL) += \
+ 
+ camera_$(CAMERA_ARCH)-y += camera/drivers/camera_main.o
+ 
+-obj-m += camera_$(CAMERA_ARCH).o
++obj-$(CONFIG_QCOM_SPECTRA_CAMERA) += camera_$(CAMERA_ARCH).o
+ BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/camera_$(CAMERA_ARCH).ko
+ endif
+diff --git a/common/cam_compat.h b/common/cam_compat.h
+index 82742837..2eb2c18f 100644
+--- a/common/cam_compat.h
++++ b/common/cam_compat.h
+@@ -319,8 +319,13 @@ static inline spinlock_t *dma_fence_spinlock(struct dma_fence *fence)
+ static inline void cam_compat_iommu_set_fault_handler(struct iommu_domain *domain,
+ 	iommu_fault_handler_t handler, void *token)
+ {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+ 	if (!domain || domain->cookie_type != IOMMU_COOKIE_NONE)
+ 		return;
++#else
++	if (!domain)
++		return;
++#endif
+ 
+ 	iommu_set_fault_handler(domain, handler, token);
+ }
+-- 
+2.43.0
+
