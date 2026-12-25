@@ -193,3 +193,22 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 - Newer Adreno userspace, and the final choice between Mesa and KGSL.
 
 Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
+
+## 🟨 Phase 12: the Qualcomm camera stack (IN PROGRESS, 2026-12-25, branch `js/project-thread-t3dyj6`)
+
+Goal: run the stock camera program of the T500 (CamX, 64-bit) on 6.12, with the hardware ISP (TFE + OPE), autofocus and tuning it brings, instead of the software ISP of libcamera. The device tree in the boot image is the switch: the normal one keeps CAMSS + libcamera, `sm6115-samsung-gta4lwifi-camx.dtb` gives the cameras to the Qualcomm driver. No proprietary file is in this repository.
+
+### 🟨 Built, not tested on the tablet
+
+| Step | What it does |
+|------|--------|
+| 12.1 driver | [qualcomm-linux/camera-driver](https://github.com/qualcomm-linux/camera-driver) `6634d6a`, made for Shikra, whose camera block is the one of the SM6115 with one TFE and one CSIPHY less. `scripts/add_camera.sh` puts it in the tree; `camera/patches/0001` makes it build inside the kernel. |
+| 12.2 old userspace (`camera/patches/0002`) | The CamX of the vendor speaks the 4.19 ABI: opcodes, handles, I2C masks, link control, flash and OPE stripes differ from the public driver. |
+| 12.3 CSIPHY v2.0.1 (`camera/patches/0003`) | Register table of the 4.19 kernel for the SM6115 PHY. The old ABI has the lane mask where the new one has a reserved field, and counts the clock lane in the lane assignment. |
+| 12.4 device tree | Sensors, eeproms and focus motor of the T500 with the values of the 4.19 overlay. The rails are GPIOs that the driver toggles, so one dummy regulator stands for all of them. CX is the parent of the camera GDSC, for the OPP votes to reach it. The OPE stays at one rate, because the slower ones reprogram GPLL8 while it runs (see patch `0015`). |
+
+### ⬜ Open
+
+- Everything on hardware, in this order: boot with the driver on, sensors recognized, preview, photo, focus, video, sleep, SELinux.
+
+Tools (`tools/camera_qcom`): `build_vendor_camx.sh` puts the 64-bit CamX files in the KGSL test vendor, `mkboot_camx.py` makes the test boot from a CI artifact, `grava_camx.py` flashes both or goes back, `cam_confere.sh` is the first check on the tablet.
