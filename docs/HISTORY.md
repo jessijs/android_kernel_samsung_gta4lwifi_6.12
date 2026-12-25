@@ -168,6 +168,7 @@ Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than
 | 11.4 sleep | 🟩 **same as Mesa** | 6h19 without cable: 0.22 %/h, 99.1 % suspended. |
 | 11.5 Bluetooth on HyperOS (vendor v3, no kernel change) | 🟩 **turns on by itself after a reboot** | Two causes, both in the vendor: it declares `btconfigstore@2.0` that nothing serves (`ro.vendor.bluetooth.btconfigstore=false`), and the kernel could not read `crbtfw21.tlv` (`bt_firmware` mounted with uid 1002; now uid 0 plus a sepolicy rule). |
 | 11.6 GPU clock | 🟩 **defaults kept** | Polling at 16 ms and waking up at 950 MHz gave no gain. |
+| 11.8 camera with KGSL (`1d9bc04`, libcamera run 45) | 🟩 **both cameras work** (loaded in memory, goes into the next vendor) | Three faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. (3) With patch `0030` the app closed on opening the camera: 2592x1936 was taken as a size the ISP can make, and `configureStreams` failed. `0033` maps it to the native size. Checked with Aperture: preview and one photo per camera, switching, closing and reopening; no crash. Photos come out at the native 2584x1944 and 3256x2448. Rear focus on a still tablet and video not checked yet. |
 
 Late frames over the whole screen, same HyperOS 4 build and same script. The 4.19 run had been up for 9h40 and the 6.12 runs for about 30 minutes, and the vendor differs too, so small gaps mean nothing:
 
@@ -184,7 +185,6 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 | Step (commit, CI run) | What it does |
 |------|--------|
 | 11.7 color matrix (`7a54c72`, run 218) | The DPU driver wrote the color matrix transposed: with saturation 0 the screen was green instead of gray. Patch `0030` fixes the order. Reading mode and other diagonal matrices were not affected. |
-| 11.8 camera with KGSL | Three faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. (3) With patch `0030` the app closed on opening the camera: 2592x1936 was taken as a size the ISP can make, and `configureStreams` failed. `0033` maps it to the native size. |
 
 ### ⬜ Open
 
