@@ -190,6 +190,7 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 
 - HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). Being logged; cause unknown.
 - 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
+- The GPU governor is `simple_ondemand` (50 ms). The `msm-adreno-tz` of 4.19 (10 ms, decided by TrustZone) is not in the public KGSL; porting it needs the DCVS SCM calls. No need seen so far.
 - Newer Adreno userspace, and the final choice between Mesa and KGSL.
 
 Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
