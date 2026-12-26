@@ -1,0 +1,322 @@
+diff --git a/include/libcamera/internal/meson.build b/include/libcamera/internal/meson.build
+index fd375134..b05bdd2b 100644
+--- a/include/libcamera/internal/meson.build
++++ b/include/libcamera/internal/meson.build
+@@ -36,6 +36,7 @@ libcamera_internal_headers = files([
+     'media_device.h',
+     'media_object.h',
+     'media_pipeline.h',
++    'nv12_layout.h',
+     'pipeline_handler.h',
+     'process.h',
+     'pub_key.h',
+diff --git a/include/libcamera/internal/nv12_layout.h b/include/libcamera/internal/nv12_layout.h
+new file mode 100644
+index 00000000..5f2c2282
+--- /dev/null
++++ b/include/libcamera/internal/nv12_layout.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * gta4lwifi: stride of the NV12 buffers of the Android gralloc
++ */
++
++#pragma once
++
++#include <libcamera/framebuffer.h>
++#include <libcamera/geometry.h>
++
++namespace libcamera {
++
++/*
++ * A FrameBuffer carries plane offsets and lengths but no strides, and the
++ * alignment depends on the gralloc: minigbm uses 128x32 and the Qualcomm one
++ * 512x512. Our buffers (CameraBuffer and the internal ones) make the UV plane
++ * exactly height / 2 lines long, so the stride comes from its length.
++ */
++static inline unsigned int nv12Stride(const FrameBuffer &fb, const Size &size)
++{
++	const unsigned int lines = (size.height + 1) / 2;
++	if (fb.planes().size() < 2 || !lines)
++		return size.width;
++
++	const unsigned int stride = fb.planes()[1].length / lines;
++	return stride >= size.width ? stride : size.width;
++}
++
++} /* namespace libcamera */
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index cc2fc81a..5d409139 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -13,6 +13,7 @@
+ #include <time.h>
+ #include <set>
+ #include <span>
++#include <string.h>
+ #include <sys/mman.h>
+ #include <sys/system_properties.h>
+ #include <unistd.h>
+@@ -570,6 +571,11 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 	std::vector<Camera3StreamConfig> streamConfigs;
+ 	streamConfigs.reserve(stream_list->num_streams);
+ 
++	/* gta4lwifi: the vendors with the Adreno blobs use the Qualcomm gralloc. */
++	char eglProp[PROP_VALUE_MAX] = {};
++	const bool qtiGralloc = __system_property_get("ro.hardware.egl", eglProp) > 0 &&
++				!strcmp(eglProp, "adreno");
++
+ 	/* First handle all non-MJPEG streams. */
+ 	camera3_stream_t *jpegStream = nullptr;
+ 	for (unsigned int i = 0; i < stream_list->num_streams; ++i) {
+@@ -628,6 +634,14 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		 */
+ 		stream->usage |= GRALLOC_USAGE_HW_CAMERA_WRITE;
+ 
++		/*
++		 * gta4lwifi: the Qualcomm gralloc turns the flexible formats
++		 * into NV21 for a camera, but into NV12 for a video encoder,
++		 * and NV12 is what the software ISP writes.
++		 */
++		if (qtiGralloc && format == formats::NV12)
++			stream->usage |= GRALLOC_USAGE_HW_VIDEO_ENCODER;
++
+ 		/*
+ 		 * If a CameraStream with the same size and format as the
+ 		 * current stream has already been requested, associate the two.
+@@ -937,7 +951,12 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+ 
+ 	std::vector<FrameBuffer::Plane> planes(buf.numPlanes());
+ 	for (size_t i = 0; i < buf.numPlanes(); ++i) {
+-		SharedFD fd{ camera3buffer->data[i] };
++		/*
++		 * gta4lwifi: all planes are in the buffer of the first fd. The
++		 * others are copies of it (minigbm) or the metadata of the
++		 * Qualcomm gralloc, which is no place for a plane.
++		 */
++		SharedFD fd{ camera3buffer->data[0] };
+ 		if (!fd.isValid()) {
+ 			LOG(HAL, Fatal) << "No valid fd";
+ 			return nullptr;
+diff --git a/src/android/jpeg/encoder_libjpeg.cpp b/src/android/jpeg/encoder_libjpeg.cpp
+index 3ba3f3ae..7bf92471 100644
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -23,6 +23,7 @@
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/nv12_layout.h"
+ 
+ #include "../camera_buffer.h"
+ 
+@@ -185,24 +186,6 @@ void EncoderLibJpeg::compressNV(const std::vector<std::span<uint8_t>> &planes)
+ }
+ 
+ 
+-/*
+- * gta4lwifi: Android gralloc (minigbm msm) NV12 buffers align the stride and
+- * the scanlines; work the stride out of where the UV plane starts.
+- */
+-static unsigned int gtaNv12Stride(const libcamera::FrameBuffer &fb,
+-				  unsigned int width, unsigned int height)
+-{
+-	if (fb.planes().size() < 2)
+-		return width;
+-	const unsigned int uvOff = fb.planes()[1].offset - fb.planes()[0].offset;
+-	for (unsigned int align = 1; align <= 1024; align <<= 1) {
+-		unsigned int s = (width + align - 1) & ~(align - 1);
+-		if (uvOff % s == 0 && uvOff / s >= height && uvOff / s < height + 64)
+-			return s;
+-	}
+-	return width;
+-}
+-
+ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 			   std::span<const uint8_t> exifData,
+ 			   unsigned int quality)
+@@ -215,8 +198,9 @@ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 		return frame.error();
+ 	}
+ 
+-	strideOverride_ = gtaNv12Stride(*buffer->srcBuffer, compress_.image_width,
+-					compress_.image_height);
++	strideOverride_ = nv12Stride(*buffer->srcBuffer,
++				     Size(compress_.image_width,
++					  compress_.image_height));
+ 	int ret = encode(frame.planes(), buffer->dstBuffer->plane(0),
+ 			 exifData, quality);
+ 	strideOverride_ = 0;
+diff --git a/src/android/jpeg/thumbnailer.cpp b/src/android/jpeg/thumbnailer.cpp
+index 0a49ee0f..a42afbe8 100644
+--- a/src/android/jpeg/thumbnailer.cpp
++++ b/src/android/jpeg/thumbnailer.cpp
+@@ -12,6 +12,7 @@
+ #include <libcamera/formats.h>
+ 
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/nv12_layout.h"
+ 
+ using namespace libcamera;
+ 
+@@ -37,24 +38,6 @@ void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat)
+ 	valid_ = true;
+ }
+ 
+-/*
+- * gta4lwifi: Android gralloc (minigbm msm) NV12 buffers align the stride and
+- * the scanlines; work the stride out of where the UV plane starts.
+- */
+-static unsigned int gtaNv12Stride(const libcamera::FrameBuffer &fb,
+-				  unsigned int width, unsigned int height)
+-{
+-	if (fb.planes().size() < 2)
+-		return width;
+-	const unsigned int uvOff = fb.planes()[1].offset - fb.planes()[0].offset;
+-	for (unsigned int align = 1; align <= 1024; align <<= 1) {
+-		unsigned int s = (width + align - 1) & ~(align - 1);
+-		if (uvOff % s == 0 && uvOff / s >= height && uvOff / s < height + 64)
+-			return s;
+-	}
+-	return width;
+-}
+-
+ void Thumbnailer::createThumbnail(const FrameBuffer &source,
+ 				  const Size &targetSize,
+ 				  std::vector<unsigned char> *destination)
+@@ -73,8 +56,7 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
+ 	}
+ 
+ 	const unsigned int sw = sourceSize_.width;
+-	const unsigned int ss = gtaNv12Stride(source, sourceSize_.width,
+-					      sourceSize_.height);
++	const unsigned int ss = nv12Stride(source, sourceSize_);
+ 	const unsigned int sh = sourceSize_.height;
+ 	const unsigned int tw = targetSize.width;
+ 	const unsigned int th = targetSize.height;
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index a2b40236..eca53732 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -11,6 +11,7 @@
+ #include <unistd.h>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
+@@ -138,7 +139,44 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 			planeInfo_[i].offset = d[9 + i];
+ 			planeInfo_[i].size = d[13 + i];
+ 		}
++		/* No padding lines in the UV plane, see nv12Stride(). */
++		if (numPlanes == 2)
++			planeInfo_[1].size = planeInfo_[1].stride * ((size.height + 1) / 2);
++		return;
+ 	}
++
++	/*
++	 * gta4lwifi: the Qualcomm gralloc (private_handle_t) has two fds, the
++	 * buffer and its metadata, then magic, flags, the aligned width and
++	 * height, the requested ones and the format. The UV plane of NV12
++	 * comes right after the aligned Y plane.
++	 */
++	constexpr int kQtiMagic = 0x676d736d; /* 'gmsm' */
++	constexpr int kQtiNv12Venus = 0x7fa30c04;
++	constexpr int kQtiNv12Encodeable = 0x102;
++	if (numPlanes != 2 || camera3Buffer->numFds != 2 ||
++	    camera3Buffer->numInts < 7 || d[2] != kQtiMagic)
++		return;
++
++	const unsigned int stride = d[4];
++	const unsigned int scanlines = d[5];
++	if (static_cast<unsigned int>(d[6]) != size.width ||
++	    static_cast<unsigned int>(d[7]) != size.height ||
++	    stride < size.width || scanlines < size.height ||
++	    static_cast<off_t>(stride) * (scanlines + (size.height + 1) / 2) > bufferLength_) {
++		error_ = -EINVAL;
++		LOG(HAL, Error) << "Unexpected gralloc layout: " << stride << "x"
++				<< scanlines << " for " << size;
++		return;
++	}
++
++	if (d[8] != kQtiNv12Venus && d[8] != kQtiNv12Encodeable)
++		LOG(HAL, Warning) << "Gralloc format " << utils::hex(d[8])
++				  << " is not NV12, the colors may be swapped";
++
++	planeInfo_[0] = { stride, 0, stride * scanlines };
++	planeInfo_[1] = { stride, stride * scanlines,
++			  stride * ((size.height + 1) / 2) };
+ }
+ 
+ CameraBuffer::Private::~Private()
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index 7cbf0e0b..21ed18ce 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/nv12_layout.h"
+ 
+ using namespace libcamera;
+ 
+@@ -72,19 +73,9 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 	 * scanlines. Derive source stride from plane 1 offset and use the real
+ 	 * destination stride from CameraBuffer.
+ 	 */
+-	unsigned int srcStride = sourceStride_[0];
+-	if (source.planes().size() >= 2) {
+-		const unsigned int uvOff = source.planes()[1].offset -
+-					   source.planes()[0].offset;
+-		for (unsigned int align = 1; align <= 1024; align <<= 1) {
+-			unsigned int s = (sourceSize_.width + align - 1) & ~(align - 1);
+-			if (s && uvOff % s == 0 && uvOff / s >= sourceSize_.height &&
+-			    uvOff / s < sourceSize_.height + 64) {
+-				srcStride = s;
+-				break;
+-			}
+-		}
+-	}
++	const unsigned int srcStride = source.planes().size() >= 2
++				       ? nv12Stride(source, sourceSize_)
++				       : sourceStride_[0];
+ 	const unsigned int dstStrideY = destination->stride(0) ? destination->stride(0)
+ 							       : destinationStride_[0];
+ 	const unsigned int dstStrideUV = destination->stride(1) ? destination->stride(1)
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 2214d503..7554e649 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -63,6 +63,7 @@ static int argbToNV12Full(const uint8_t *argb, int argbStride,
+ #include "libcamera/internal/framebuffer.h"
+ #include "libcamera/internal/global_configuration.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/nv12_layout.h"
+ 
+ namespace libcamera {
+ 
+@@ -1292,19 +1293,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		 * Android gralloc buffers (minigbm msm) align the stride and the
+ 		 * scanlines: work the stride out of where the UV plane starts.
+ 		 */
+-		if (output->planes().size() > 1) {
+-			const unsigned int uvOff = output->planes()[1].offset -
+-						   output->planes()[0].offset;
+-			const unsigned int h = outSize_.height;
+-			for (unsigned int align = 1; align <= 1024; align <<= 1) {
+-				unsigned int s = (outSize_.width + align - 1) & ~(align - 1);
+-				if (s && uvOff % s == 0 && uvOff / s >= h &&
+-				    uvOff / s < h + 64) {
+-					nvStride = s;
+-					break;
+-				}
+-			}
+-		}
++		if (output->planes().size() > 1)
++			nvStride = nv12Stride(*output, outSize_);
+ 		nvUV = out.planes().size() > 1
+ 			       ? out.planes()[1].data()
+ 			       : nvY + nvStride * outSize_.height;

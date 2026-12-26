@@ -1,9 +1,25 @@
-# Kernel 6.12 SM-T500: onde parei (20/12/2026, Fase 10 concluída)
+# Kernel 6.12 SM-T500: onde parei (25/12/2026, Fase 11 em andamento)
+
+## Fase 11: KGSL + driver Adreno, na HyperOS 4 🟨
+
+Branch: `claude/project-thread-wop87y` (sem PR ainda). Um kernel, dois modos: Mesa é o padrão, e `msm.skip_gpu=1 msm_kgsl.enable=1` liga o KGSL.
+No tablet: HyperOS 4, boot KGSL v4 (`7a54c72`, run 218) e vendor KGSL v4. Tudo em `C:\k612\kgsl612` (ler `LEIA_ME.md`); a volta para o Mesa fica em `volta\`.
+
+- 🟩 KGSL roda no 6.12, com UBWC e imagem certa. Menos quadros atrasados que o Mesa em Recentes e ao abrir app; empate técnico com o 4.19 ao abrir app.
+- 🟩 Sono igual ao do Mesa (0,22%/h). SELinux enforcing.
+- 🟩 Bluetooth da HyperOS liga sozinho após reiniciar (vendor v3).
+- 🟨 Matriz de cor do display (patch `0030`, run 218): no tablet desde 25/12, falta o teste da saturação.
+- 🟩 Câmera no KGSL (`libcamera/patches/0031` a `0033`): frontal e traseira funcionam, já no vendor v4. Falta conferir foco traseiro e vídeo.
+- ⬜ Câmera traseira menos ágil que a frontal (Joao, 25/12): rever fluidez da prévia e foco, depois da lentidão e do vendor v4.
+- ⬜ HyperOS fica lenta com o tempo de uso, no 4.19 e no 6.12: registro em andamento, causa desconhecida.
+- ⬜ Reforço do processador no toque, blobs Adreno mais novos e escolha final entre Mesa e KGSL.
+
+# Fase 10 (20/12/2026, concluída)
 
 Repo: github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12
-Branch atual: `6.12-phase10`. Fases 1 a 10 concluídas (Fase 10 no PR para a `main`).
-ROM atual no tablet: **OneUI 9 (Android 17), somente 64 bits**, SELinux enforcing, KernelSU-Next.
-Kernel gravado: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (CI `50667936084`), boot de release com o cmdline de `configs/cmdline-release.txt` (sem log na tela).
+Branch da fase: `6.12-phase10`. Fases 1 a 10 concluídas (Fase 10 na `main`, PR #12).
+ROM no tablet ao fechar a fase: **OneUI 9 (Android 17), somente 64 bits**, SELinux enforcing, KernelSU-Next.
+Kernel da fase: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (CI `50667936084`), boot de release com o cmdline de `configs/cmdline-release.txt` (sem log na tela).
 Histórico detalhado: `docs/HISTORY.md` no repo e `C:\k612\HISTORICO_FASES.md` no PC.
 
 ## Fase 10: concluída 🟩
@@ -66,7 +82,7 @@ Ferramentas em `C:\k612\phase10`: `flashtest.ps1` (grava e confere o boot), `str
   - 🟩 Reguladores do USB (L4 925 mV, L12 1,8 V, L15 3,0 V) + COM7 / shell `k612#` (run17).
   - 🟩 Caminho do eMMC `/sys/devices/platform/soc/4744000.sdhci` + UDC `4e00000.dwc3`.
   - 🟩 Android first stage + `super` (`dm-0..dm-3`) + SELinux + `/data` (`f2fs` + FsCrypt) + APEXes + `Zygote` + HALs.
-  - 🟩 **`adb` funcionando no Android 6.12** (`R9XNA0F4FTL device`, `Linux localhost 6.12.97-gta4lwifi+`, 6,4 MB de `logcat` coletados).
+  - 🟩 **`adb` funcionando no Android 6.12** (`device`, `Linux localhost 6.12.97-gta4lwifi+`, 6,4 MB de `logcat` coletados).
 - 🟩 Fase 3A/3B (kernel): Display nativo MSM DRM (`/dev/dri/card0`), painel `nt36523_lce_panda` (`1200x2000@60Hz`), backlight DCS (`512` → `3500`), GPU Adreno 610 (`gpu-initialized: 1`, `a630_sqe.fw` + `a610_zap.mdt` autenticados, `devfreq` 320–950 MHz, `/dev/dri/renderD128`) e DMA-BUF heaps (`/dev/dma_heap/{system,system-uncached,reserved}`) — runs 32, 33 e 34.
 - 🟩 Fase 3C (userspace gráfico Android no LineageOS 24 / Android 17 — **CONCLUÍDA!**):
   - 🟩 LineageOS 24.0 (Android 17) **bootando até a tela inicial na tela física do tablet** sobre Linux 6.12.97!

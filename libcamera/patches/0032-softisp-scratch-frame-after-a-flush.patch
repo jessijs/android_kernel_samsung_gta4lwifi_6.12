@@ -1,0 +1,40 @@
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 7554e649..d731130e 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -771,7 +771,8 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 		unsigned int rgbFrameSize;
+ 		std::tie(outputConfig_.stride, rgbFrameSize) =
+ 			strideAndFrameSize(debayerFormat, window_.size());
+-		rgbScratch_.resize(rgbFrameSize);
++		rgbScratchSize_ = rgbFrameSize;
++		rgbScratch_.resize(rgbScratchSize_);
+ 		nv12Scratch_.clear();
+ 		nv12Scratch_.shrink_to_fit();
+ 	} else {
+@@ -1442,6 +1443,13 @@ std::pair<uint64_t, uint32_t> DebayerCpu::lastFocusStats() const
+ 
+ int DebayerCpu::start()
+ {
++	/*
++	 * stop() frees the scratch frame. After a flush the camera starts again
++	 * without configure(), so it has to come back here.
++	 */
++	if (nv12Out_)
++		rgbScratch_.resize(rgbScratchSize_);
++
+ 	for (auto &thread : threads_)
+ 		thread->start();
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 1117a2b5..6bec7ca8 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -159,6 +159,7 @@ private:
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
+ 	/* NV12 output: debayer to XRGB8888 in rgbScratch_, then convert/scale */
++	size_t rgbScratchSize_ = 0;
+ 	bool nv12Out_ = false;
+ 	unsigned int nv12Stride_ = 0;
+ 	/* Per-frame NV12 destination, converted band by band in the worker threads */

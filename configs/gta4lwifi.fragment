@@ -287,3 +287,13 @@ CONFIG_KSU=y
 
 # Etapa 9: /dev/grdm for the Samsung TrustZone keymaster (patch 0024)
 CONFIG_GRDM=y
+CONFIG_MSM_PERFORMANCE_COMPAT=y
+
+# KGSL prototype: /dev/kgsl-3d0 for the Adreno blobs (scripts/add_kgsl.sh).
+# Off unless the cmdline has "msm.skip_gpu=1 msm_kgsl.enable=1"; without it
+# drm/msm + Mesa work as before
+CONFIG_QCOM_KGSL=y
+
+# BTF: the timeInState and dmabufIter BPF programs of Android 17 need it.
+# gki_defconfig has it, but it drops out when pahole is not installed
+CONFIG_DEBUG_INFO_BTF=y

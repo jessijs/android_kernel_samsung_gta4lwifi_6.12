@@ -1,0 +1,198 @@
+diff -ruN a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig	2026-12-21 19:27:32.212792200 -0300
++++ b/drivers/misc/Kconfig	2026-12-21 19:27:32.243608500 -0300
+@@ -640,6 +640,7 @@
+ source "drivers/misc/qseecom/Kconfig"
+ source "drivers/misc/ioncompat/Kconfig"
+ source "drivers/misc/grdm/Kconfig"
++source "drivers/misc/msm_performance/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+ source "drivers/misc/ti-st/Kconfig"
+diff -ruN a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile	2026-12-21 19:27:32.212836600 -0300
++++ b/drivers/misc/Makefile	2026-12-21 19:27:32.243608500 -0300
+@@ -78,3 +78,4 @@
+ obj-$(CONFIG_QSEECOM)		+= qseecom/
+ obj-$(CONFIG_ION_COMPAT)	+= ioncompat/
+ obj-$(CONFIG_GRDM)		+= grdm/
++obj-$(CONFIG_MSM_PERFORMANCE_COMPAT)	+= msm_performance/
+diff -ruN a/drivers/misc/msm_performance/Kconfig b/drivers/misc/msm_performance/Kconfig
+--- a/drivers/misc/msm_performance/Kconfig	1969-12-31 21:00:00.000000000 -0300
++++ b/drivers/misc/msm_performance/Kconfig	2026-12-21 19:27:32.249345900 -0300
+@@ -0,0 +1,8 @@
++config MSM_PERFORMANCE_COMPAT
++	bool "msm_performance cpu_min_freq/cpu_max_freq for the QTI perf HAL"
++	depends on CPU_FREQ
++	help
++	  The vendor perf HAL boosts the CPU on touch, scroll and app launch
++	  through /sys/module/msm_performance/parameters/cpu_min_freq and
++	  cpu_max_freq. This provides those two files on top of cpufreq
++	  frequency QoS, so the boosts work on a mainline kernel.
+diff -ruN a/drivers/misc/msm_performance/Makefile b/drivers/misc/msm_performance/Makefile
+--- a/drivers/misc/msm_performance/Makefile	1969-12-31 21:00:00.000000000 -0300
++++ b/drivers/misc/msm_performance/Makefile	2026-12-21 19:27:32.249345900 -0300
+@@ -0,0 +1 @@
++obj-$(CONFIG_MSM_PERFORMANCE_COMPAT) += msm_performance.o
+diff -ruN a/drivers/misc/msm_performance/msm_performance.c b/drivers/misc/msm_performance/msm_performance.c
+--- a/drivers/misc/msm_performance/msm_performance.c	1969-12-31 21:00:00.000000000 -0300
++++ b/drivers/misc/msm_performance/msm_performance.c	2026-12-21 19:27:32.269345900 -0300
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * msm_performance compatibility for the QTI perf HAL.
++ *
++ * The vendor perf HAL boosts the CPU on touch, scroll and app launch by
++ * writing "cpu:freq" pairs (kHz) to
++ * /sys/module/msm_performance/parameters/cpu_min_freq and cpu_max_freq.
++ * Mainline has no msm_performance, so every boost failed. This keeps the
++ * same interface and turns the requests into cpufreq frequency QoS limits.
++ */
++
++#include <linux/cpufreq.h>
++#include <linux/cpumask.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/pm_qos.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++
++static DEFINE_MUTEX(perf_lock);
++static unsigned int min_req[NR_CPUS];			/* 0: no floor */
++static unsigned int max_req[NR_CPUS] = { [0 ... NR_CPUS - 1] = UINT_MAX };
++static struct freq_qos_request min_qos[NR_CPUS];	/* by first related cpu */
++static struct freq_qos_request max_qos[NR_CPUS];
++static bool qos_added[NR_CPUS];
++
++static void apply_policy(struct cpufreq_policy *policy)
++{
++	unsigned int cpu, first = cpumask_first(policy->related_cpus);
++	unsigned int lo = 0, hi = UINT_MAX;
++
++	for_each_cpu(cpu, policy->related_cpus) {
++		lo = max(lo, min_req[cpu]);
++		hi = min(hi, max_req[cpu]);
++	}
++
++	if (!qos_added[first]) {
++		if (freq_qos_add_request(&policy->constraints, &min_qos[first],
++					 FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE) < 0)
++			return;
++		if (freq_qos_add_request(&policy->constraints, &max_qos[first],
++					 FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
++			freq_qos_remove_request(&min_qos[first]);
++			return;
++		}
++		qos_added[first] = true;
++	}
++
++	freq_qos_update_request(&min_qos[first],
++				lo && lo < S32_MAX ? lo : FREQ_QOS_MIN_DEFAULT_VALUE);
++	freq_qos_update_request(&max_qos[first],
++				hi && hi < S32_MAX ? hi : FREQ_QOS_MAX_DEFAULT_VALUE);
++}
++
++static int set_freqs(const char *val, unsigned int *req)
++{
++	cpumask_var_t touched, done;
++	unsigned int cpu, freq;
++	char *buf, *p, *tok;
++	int ret = 0;
++
++	buf = kstrdup(val, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	if (!zalloc_cpumask_var(&touched, GFP_KERNEL)) {
++		kfree(buf);
++		return -ENOMEM;
++	}
++	if (!zalloc_cpumask_var(&done, GFP_KERNEL)) {
++		free_cpumask_var(touched);
++		kfree(buf);
++		return -ENOMEM;
++	}
++
++	mutex_lock(&perf_lock);
++	p = buf;
++	while ((tok = strsep(&p, " ,\n")) != NULL) {
++		if (!*tok)
++			continue;
++		if (sscanf(tok, "%u:%u", &cpu, &freq) != 2) {
++			ret = -EINVAL;
++			break;
++		}
++		if (cpu >= nr_cpu_ids)
++			continue;
++		req[cpu] = freq;
++		cpumask_set_cpu(cpu, touched);
++	}
++
++	for_each_cpu(cpu, touched) {
++		struct cpufreq_policy *policy;
++
++		if (cpumask_test_cpu(cpu, done))
++			continue;
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy)
++			continue;
++		apply_policy(policy);
++		cpumask_or(done, done, policy->related_cpus);
++		cpufreq_cpu_put(policy);
++	}
++	mutex_unlock(&perf_lock);
++
++	free_cpumask_var(done);
++	free_cpumask_var(touched);
++	kfree(buf);
++	return ret;
++}
++
++static int get_freqs(char *buf, const unsigned int *req)
++{
++	unsigned int cpu;
++	int cnt = 0;
++
++	mutex_lock(&perf_lock);
++	for_each_present_cpu(cpu)
++		cnt += scnprintf(buf + cnt, PAGE_SIZE - cnt, "%u:%u ", cpu, req[cpu]);
++	mutex_unlock(&perf_lock);
++	cnt += scnprintf(buf + cnt, PAGE_SIZE - cnt, "\n");
++	return cnt;
++}
++
++static int set_cpu_min_freq(const char *val, const struct kernel_param *kp)
++{
++	return set_freqs(val, min_req);
++}
++
++static int get_cpu_min_freq(char *buf, const struct kernel_param *kp)
++{
++	return get_freqs(buf, min_req);
++}
++
++static int set_cpu_max_freq(const char *val, const struct kernel_param *kp)
++{
++	return set_freqs(val, max_req);
++}
++
++static int get_cpu_max_freq(char *buf, const struct kernel_param *kp)
++{
++	return get_freqs(buf, max_req);
++}
++
++static const struct kernel_param_ops param_ops_cpu_min_freq = {
++	.set = set_cpu_min_freq,
++	.get = get_cpu_min_freq,
++};
++module_param_cb(cpu_min_freq, &param_ops_cpu_min_freq, NULL, 0644);
++
++static const struct kernel_param_ops param_ops_cpu_max_freq = {
++	.set = set_cpu_max_freq,
++	.get = get_cpu_max_freq,
++};
++module_param_cb(cpu_max_freq, &param_ops_cpu_max_freq, NULL, 0644);
++
++MODULE_DESCRIPTION("msm_performance cpu_min_freq/cpu_max_freq on cpufreq QoS");
++MODULE_LICENSE("GPL");

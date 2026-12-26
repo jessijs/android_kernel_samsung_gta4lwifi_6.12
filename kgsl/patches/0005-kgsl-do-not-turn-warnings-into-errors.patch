@@ -1,0 +1,27 @@
+From 69fc688bc106b74aa4b4ff831869e5c08c10162b Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:54:33 +0000
+Subject: [PATCH] kgsl: do not turn warnings into errors
+
+---
+ Kbuild | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/Kbuild b/Kbuild
+index d8c5c071..ee4b511c 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -78,6 +78,10 @@ endif
+ 
+ ccflags-y += -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include -I$(srctree)/drivers/devfreq
+ 
++# GKI builds with -Werror, which this driver is not written for: it has helpers
++# that only some configurations use and globals without a prototype
++ccflags-y += -Wno-error
++
+ obj-$(CONFIG_QCOM_KGSL) += msm_kgsl.o
+ 
+ msm_kgsl-y = \
+-- 
+2.43.0
+

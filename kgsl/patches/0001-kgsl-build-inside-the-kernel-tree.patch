@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:12:19 +0000
+Subject: [PATCH] kgsl: build inside the kernel tree
+
+CONFIG_QCOM_KGSL comes from Kconfig instead of being forced to m, and the
+devfreq headers are taken from the tree that is being built.
+---
+ Kbuild | 9 +--------
+ 1 file changed, 1 insertion(+), 8 deletions(-)
+
+diff --git a/Kbuild b/Kbuild
+index a805a239..d8c5c071 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -6,13 +6,6 @@ ifeq ($(KGSL_PATH),)
+ KGSL_PATH=$(src)
+ endif
+ 
+-# If we're not GVM and not in an Android tree, select KGSL config
+-ifeq ($(CONFIG_QTI_QUIN_GVM),)
+-	ifeq ($(ANDROID_BUILD_TOP),)
+-		CONFIG_QCOM_KGSL = m
+-	endif
+-endif
+-
+ include $(KGSL_PATH)/config/gki_k2c.conf
+ 
+ ifeq ($(CONFIG_ARCH_WAIPIO), y)
+@@ -83,7 +76,7 @@ ifeq ($(CONFIG_ARCH_SM6150), y)
+ 	subdir-ccflags-y += $(LE_EXTRA_CFLAGS)
+ endif
+ 
+-ccflags-y += -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include -I$(KERNEL_SRC)/drivers/devfreq
++ccflags-y += -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include -I$(srctree)/drivers/devfreq
+ 
+ obj-$(CONFIG_QCOM_KGSL) += msm_kgsl.o
+ 
+-- 
+2.43.0
+

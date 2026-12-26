@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:12:43 +0000
+Subject: [PATCH] firmware: qcom: scm: add the call that sets the GPU SMMU
+ aperture
+
+From v6.13. KGSL needs it: the CP reaches the SMMU context bank through
+this aperture to switch to the page table of each process. The 4.19 kernel
+of the SM-T500 makes the same call.
+---
+ drivers/firmware/qcom/qcom_scm.c       | 26 ++++++++++++++++++++++++++
+ drivers/firmware/qcom/qcom_scm.h       |  1 +
+ include/linux/firmware/qcom/qcom_scm.h |  3 +++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index 0567ad3dc..405948a80 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -1363,6 +1363,32 @@ bool qcom_scm_lmh_dcvsh_available(void)
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_lmh_dcvsh_available);
+ 
++#define QCOM_SCM_CP_APERTURE_CONTEXT_MASK	GENMASK(7, 0)
++
++bool qcom_scm_set_gpu_smmu_aperture_is_available(void)
++{
++	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_MP,
++					    QCOM_SCM_MP_CP_SMMU_APERTURE_ID);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_set_gpu_smmu_aperture_is_available);
++
++int qcom_scm_set_gpu_smmu_aperture(unsigned int context_bank)
++{
++	struct qcom_scm_desc desc = {
++		.svc = QCOM_SCM_SVC_MP,
++		.cmd = QCOM_SCM_MP_CP_SMMU_APERTURE_ID,
++		.arginfo = QCOM_SCM_ARGS(4),
++		.args[0] = 0xffff0000 | FIELD_PREP(QCOM_SCM_CP_APERTURE_CONTEXT_MASK, context_bank),
++		.args[1] = 0xffffffff,
++		.args[2] = 0xffffffff,
++		.args[3] = 0xffffffff,
++		.owner = ARM_SMCCC_OWNER_SIP
++	};
++
++	return qcom_scm_call(__scm->dev, &desc, NULL);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_set_gpu_smmu_aperture);
++
+ int qcom_scm_shm_bridge_enable(void)
+ {
+ 	int ret;
+diff --git a/drivers/firmware/qcom/qcom_scm.h b/drivers/firmware/qcom/qcom_scm.h
+index 685b8f59e..e36b2f676 100644
+--- a/drivers/firmware/qcom/qcom_scm.h
++++ b/drivers/firmware/qcom/qcom_scm.h
+@@ -116,6 +116,7 @@ struct qcom_tzmem_pool *qcom_scm_get_tzmem_pool(void);
+ #define QCOM_SCM_MP_IOMMU_SET_CP_POOL_SIZE	0x05
+ #define QCOM_SCM_MP_VIDEO_VAR			0x08
+ #define QCOM_SCM_MP_ASSIGN			0x16
++#define QCOM_SCM_MP_CP_SMMU_APERTURE_ID		0x1b
+ #define QCOM_SCM_MP_SHM_BRIDGE_ENABLE		0x1c
+ #define QCOM_SCM_MP_SHM_BRIDGE_DELETE		0x1d
+ #define QCOM_SCM_MP_SHM_BRIDGE_CREATE		0x1e
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index b7ab465d9..fa0e48865 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -116,6 +116,9 @@ int qcom_scm_lmh_dcvsh(u32 payload_fn, u32 payload_reg, u32 payload_val,
+ int qcom_scm_lmh_profile_change(u32 profile_id);
+ bool qcom_scm_lmh_dcvsh_available(void);
+ 
++int qcom_scm_set_gpu_smmu_aperture(unsigned int context_bank);
++bool qcom_scm_set_gpu_smmu_aperture_is_available(void);
++
+ /*
+  * Request TZ to program set of access controlled registers necessary
+  * irrespective of any features
+-- 
+2.43.0
+

@@ -53,7 +53,7 @@ TZ reset reason (`collect_rr_data : TZ OEM_RESET_REASON`) of the next boot.
 | 14 (26) | ✅ **Oops root cause captured** via `pstore` (`ecc-size = 16`) + `tmpfs` chroot on COM7 | `console-ramoops-0` (3,160 ECC-corrected bytes) showed ARM64 Alignment Fault (`ISS=0x61`) at `0x71380013` (`ramoops` pmsg region) in `write_pmsg` → `ramoops_pstore_write_user` → `__arch_copy_from_user`: `mem-type = <1>` (Device memory) forbids unaligned writes when Android writes `/dev/pmsg0`. | Change `mem-type = <1>` to `mem-type = <0>` (write-combine / Normal NC) while keeping `ecc-size = <16>`. |
 | 15 (27) | ✅ **Android booted past 26 s: `/data` (`f2fs`), APEXes and HALs up**; clean reboot to TWRP after ~1 min | No kernel Oops. `/data/tombstones` recorded crashes only in `display.composer-service` (Phase 3) and `camera.provider@2.4` (Phase 8), with `/apex/com.android.runtime` and `vndk.v30` loaded. `adbd` did not bind because `/vendor/etc/init/hw/init.target.rc` sets `sys.usb.controller=4e00000.dwc3` (while 6.12 exposed `4e00000.usb`) and `probe-init` held the UDC with the ACM gadget. | Rename `usb@4e00000` → `dwc3@4e00000` in `sm6115.dtsi`, ensure `CONFIG_USB_CONFIGFS_F_FS=y` in fragment, and add `k612.adb` cmdline flag in `probe-init` to leave UDC free for `adbd` (Plan B: `androidboot.usbcontroller=4e00000.usb`). |
 | 16 (28) | `dwc3 4e00000.dwc3` probed cleanly; `adb` did not enumerate yet | `boot.log` confirmed `4e00000.dwc3` and empty deferred list. | Add `save_pstore_to_cache()` in `probe-init` to persist `/sys/fs/pstore/*` (ECC=16) to `cache:/k612/` on the next 6.12 boot. |
-| 17 (29) | ✅ **Phase 2 done: `adb` working on Android 6.12** (`R9XNA0F4FTL device`, `Linux localhost 6.12.97-gta4lwifi+`, 6.4 MB `logcat`) | `pstore_console-ramoops-0.log` revealed: (1) `loglevel=8 ignore_loglevel` stalled boot ~50 s printing `LibBpfLoader` on `fbcon` (switched to `loglevel=4`); (2) `udc 4e00000.dwc3: failed to start g1: -19` (`-ENODEV`) because `persist.sys.usb.config=mtp,adb` linked `ffs.mtp` without Java `MtpService` (no display yet). Switching `persist.sys.usb.config` to `adb` brought `adbd` online in ~31 s with `/data` (FsCrypt), `/vendor/firmware_mnt`, `/vendor/dsp`, `/vendor/bt_firmware`, APEXes and `Zygote` running. | Phase 3 (Display / backlight / Adreno 610). |
+| 17 (29) | ✅ **Phase 2 done: `adb` working on Android 6.12** (`device`, `Linux localhost 6.12.97-gta4lwifi+`, 6.4 MB `logcat`) | `pstore_console-ramoops-0.log` revealed: (1) `loglevel=8 ignore_loglevel` stalled boot ~50 s printing `LibBpfLoader` on `fbcon` (switched to `loglevel=4`); (2) `udc 4e00000.dwc3: failed to start g1: -19` (`-ENODEV`) because `persist.sys.usb.config=mtp,adb` linked `ffs.mtp` without Java `MtpService` (no display yet). Switching `persist.sys.usb.config` to `adb` brought `adbd` online in ~31 s with `/data` (FsCrypt), `/vendor/firmware_mnt`, `/vendor/dsp`, `/vendor/bt_firmware`, APEXes and `Zygote` running. | Phase 3 (Display / backlight / Adreno 610). |
 
 ## 🟩 Phase 3: native display, backlight, Adreno 610 & Android 17 UI (DONE)
 
@@ -153,3 +153,45 @@ Earlier Phase 10 work (suspend, SD card, ZRAM, interconnect, cameras, `qseecom`,
 | 10.7 (`88b31cb`/`4760666`, `p10n`) | ✅ **PIN survives reboots** | With the Samsung TEE keymaster (`libskeymaster4device.so` from the stock vendor) instead of the soft-KM shim, the keymaster never registered: it powers the GuardianM eSE through `/dev/grdm` first. Patch `0024` adds a small misc driver (`sec,guardianm`, power on GPIO 112, `/dev/grdm` mode 0666). Two vendor labels were also needed: `/dev/ion` as `tee_device` (keymaster maps its buffers there) and `/data/vendor/gatekeeper` as `vendor_data_tzstorage_file` (the gatekeeper TA keeps its failure counter through `qseecomd`; with the generic label the PIN read as wrong after a reboot). 2 reboots without a PIN and 2 with a PIN: unlocks every time. | release |
 | 10.8 (`25115b6`, CI `50667936084`, `p10p`/`p10q`) | ✅ **release kernel** | `CONFIG_LOCALVERSION` plus the overlay commit: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (the CI deletes the ACK `.git` first, so no `+`). The ACK is pinned to `f95350d9` (the `ack_ref` input still overrides it). Bootconfig without `androidboot.selinux=permissive`. `tools/release/mk_release_boot.py` swaps kernel and DTB into a working boot image, drops `k612.adb` and the screen console and removes the phase 1 probe-init wrapper from the ramdisk: first stage starts at 2.4 s instead of 7.2 s, and only the boot logo shows until the boot animation. | SELinux |
 | 10.9 (One UI 9 vendor) | ✅ **SELinux enforcing** | All vendor HAL domains enforcing (graphics allocator/composer, health, audio, Bluetooth, Wi-Fi, supplicant, sensors, `rmtfs`, the init shell that starts `hexagonrpcd`). Rules in `tools/selinux/vendor_enforcing_rules.cil`, found live with `ksud sepolicy patch` and checked on 4 cold boots, one of them rebuilding the firmware links as after a data wipe. Only `hal_camera_default` stays permissive: in enforcing the libcamera HAL returns malformed results with no visible denial. Sound, Wi-Fi, Bluetooth, rotation, auto-brightness, charging, USB/MTP and PIN all work in enforcing. | camera provider in enforcing |
+
+## 🟨 Phase 11: KGSL and the Adreno driver, tested on HyperOS 4 (IN PROGRESS, 2026-12-25, branch `claude/project-thread-wop87y`)
+
+Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than Mesa on the Adreno 610. One kernel serves both: Mesa by default, KGSL with `msm.skip_gpu=1 msm_kgsl.enable=1`. No proprietary file is in this repository.
+
+### 🟩 Confirmed on the tablet
+
+| Step (commit, CI run) | Result | Evidence |
+|------|--------|----------|
+| 11.1 driver (`75831c1`, `e3139d9`..`194a3bc`) | 🟩 **KGSL builds and runs on 6.12** | [qualcomm-linux/kgsl](https://github.com/qualcomm-linux/kgsl) `9ae3998` + `kgsl/patches`; patch `0028` adds the SMMU aperture SCM call, `0029` lets drm/msm drive only the display. BTF on (pahole 1.30). |
+| 11.2 old userspace (`d610924`) | 🟩 **Android UI on the Adreno driver** | It stopped at the boot logo: the 4.19 `libgsl` passes the size of the list as the size of each item and the driver answered `EFAULT`. `kgsl/patches/0007` accepts it. |
+| 11.3 UBWC (`be8e5f7`, `a3b9e5e`, run 217, boot v3) | 🟩 **compression on, image right** | Narrow layers (left column of Settings, navigation bar) were scrambled: the A610 needs `highest_bank_bit` 13, as drm/msm has, not the 14 of the 4.19 device tree. `drm_hwcomposer` patches `0004`/`0005` recognize the Qualcomm UBWC buffers. |
+| 11.4 sleep | 🟩 **same as Mesa** | 6h19 without cable: 0.22 %/h, 99.1 % suspended. |
+| 11.5 Bluetooth on HyperOS (vendor v3, no kernel change) | 🟩 **turns on by itself after a reboot** | Two causes, both in the vendor: it declares `btconfigstore@2.0` that nothing serves (`ro.vendor.bluetooth.btconfigstore=false`), and the kernel could not read `crbtfw21.tlv` (`bt_firmware` mounted with uid 1002; now uid 0 plus a sepolicy rule). |
+| 11.6 GPU clock | 🟩 **defaults kept** | Polling at 16 ms and waking up at 950 MHz gave no gain. |
+| 11.8 camera with KGSL (`1d9bc04`, libcamera run 45) | 🟩 **both cameras work** (tested in memory; in vendor v4, flashed 2026-12-25) | Three faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. (3) With patch `0030` the app closed on opening the camera: 2592x1936 was taken as a size the ISP can make, and `configureStreams` failed. `0033` maps it to the native size. Checked with Aperture: preview and one photo per camera, switching, closing and reopening; no crash. Photos come out at the native 2584x1944 and 3256x2448. Rear focus on a still tablet and video not checked yet. |
+| 11.9 GPU in the browser | 🟩 **Firefox renders on the GPU** | `about:support` read by Joao: compositing WebRender, WebGL 1 renderer Qualcomm Adreno 610. He says it used software rendering before. |
+
+Late frames over the whole screen, same HyperOS 4 build and same script. The 4.19 run had been up for 9h40 and the 6.12 runs for about 30 minutes, and the vendor differs too, so small gaps mean nothing:
+
+| | 4.19 | 6.12 Mesa | 6.12 KGSL (2 series) |
+|---|---:|---:|---:|
+| Quick panel | 6.1 % | 7.1 % | 5.3 / 5.7 % |
+| Home screen | 2.5 % | 3.5 % | 2.4 / 2.3 % |
+| Scrolling Settings | 1.6 % | 1.8 % | 2.9 / 1.9 % |
+| Recents | 12.8 % | 21.0 % | 5.2 / 4.0 % |
+| Opening an app | 18.2 % | 29.4 % | 21.0 / 19.6 % |
+
+### 🟨 Built, not tested on the tablet
+
+| Step (commit, CI run) | What it does |
+|------|--------|
+| 11.7 color matrix (`7a54c72`, run 218) | The DPU driver wrote the color matrix transposed: with saturation 0 the screen was green instead of gray. Patch `0030` fixes the order. Reading mode and other diagonal matrices were not affected. The kernel boots and runs on the tablet (boot v4), the saturation test is still missing. |
+
+### ⬜ Open
+
+- HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). It did not show up in 2h18 of logging on 6.12 (only the swap grew); that log is the reference for the good state. Cause unknown.
+- 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
+- The GPU governor is `simple_ondemand` (50 ms). The `msm-adreno-tz` of 4.19 (10 ms, decided by TrustZone) is not in the public KGSL; porting it needs the DCVS SCM calls. No need seen so far.
+- Newer Adreno userspace, and the final choice between Mesa and KGSL.
+
+Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.

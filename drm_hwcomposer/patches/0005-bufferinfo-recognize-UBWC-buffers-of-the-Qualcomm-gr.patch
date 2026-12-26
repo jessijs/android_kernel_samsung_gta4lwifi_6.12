@@ -1,0 +1,49 @@
+From 6776d46297be1658af0395acf1977195da4c1bff Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Fri, 25 Dec 2026 06:23:50 +0000
+Subject: [PATCH 5/5] bufferinfo: recognize UBWC buffers of the Qualcomm
+ gralloc
+
+Its mapper leaves the DRM modifier of RGBA_8888 at linear, so compressed
+buffers were scanned out as garbage. Use the compression metadata.
+---
+ bufferinfo/BufferInfoMapperMetadata.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/bufferinfo/BufferInfoMapperMetadata.cpp b/bufferinfo/BufferInfoMapperMetadata.cpp
+index 15e1309..e940bef 100644
+--- a/bufferinfo/BufferInfoMapperMetadata.cpp
++++ b/bufferinfo/BufferInfoMapperMetadata.cpp
+@@ -50,6 +50,17 @@ std::optional<std::pair<uint32_t, uint32_t>> GetAlignedDimensions(
+                    layout.totalSizeInBytes / layout.strideInBytes};
+ }
+ 
++// The Qualcomm gralloc reports UBWC in the compression metadata, but leaves the
++// modifier of RGBA_8888 buffers at linear and points the plane at the pixel
++// data. The KMS modifier wants the start of the buffer, metadata included.
++bool IsQtiUbwc(GraphicBufferMapper &mapper, buffer_handle_t handle) {
++  aidl::android::hardware::graphics::common::ExtendableType compression;
++  if (mapper.getCompression(handle, &compression) != 0)
++    return false;
++
++  return compression.name == "QTI";
++}
++
+ }  // namespace
+ 
+ std::unique_ptr<BufferInfoGetter> BufferInfoMapperMetadata::CreateInstance() {
+@@ -161,6 +172,11 @@ auto BufferInfoMapperMetadata::GetBoInfo(buffer_handle_t handle)
+     bi.sizes[i] = layouts[i].totalSizeInBytes;
+   }
+ 
++  if (layouts.size() == 1 && IsQtiUbwc(mapper, handle)) {
++    bi.modifiers[0] = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++    bi.offsets[0] = 0;
++  }
++
+   uint64_t usage = 0;
+   err = mapper.getUsage(handle, &usage);
+   if (err != 0) {
+-- 
+2.43.0
+

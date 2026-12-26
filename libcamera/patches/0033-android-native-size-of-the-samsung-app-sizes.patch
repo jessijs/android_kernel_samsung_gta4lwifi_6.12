@@ -1,0 +1,45 @@
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 9a9aed0b..9a8c9849 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -487,6 +487,10 @@ CameraCapabilities::initializeRawResolutions(const PixelFormat &pixelFormat)
+  */
+ Size CameraCapabilities::nativeJpegSourceSize(const Size &size) const
+ {
++	/* These are listed as YUV sizes too, so look here before the list. */
++	if (auto it = scaledSizes_.find(size); it != scaledSizes_.end())
++		return it->second;
++
+ 	for (const auto &entry : streamConfigurations_)
+ 		if (entry.androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888 &&
+ 		    entry.resolution == size)
+@@ -785,13 +789,15 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 				present = true;
+ 		if (present)
+ 			continue;
+-		for (const auto &entry : streamConfigurations_) {
++		/* By value: push_back() below may move the entries. */
++		for (const auto entry : streamConfigurations_) {
+ 			if (entry.androidFormat != HAL_PIXEL_FORMAT_YCbCr_420_888)
+ 				continue;
+ 			const Size &r = entry.resolution;
+ 			if (std::abs(static_cast<int>(r.width) - static_cast<int>(extra.width)) > 16 ||
+ 			    std::abs(static_cast<int>(r.height) - static_cast<int>(extra.height)) > 16)
+ 				continue;
++			scaledSizes_[extra] = r;
+ 			Camera3StreamConfiguration jpeg = entry;
+ 			jpeg.resolution = extra;
+ 			jpeg.androidFormat = HAL_PIXEL_FORMAT_BLOB;
+diff --git a/src/android/camera_capabilities.h b/src/android/camera_capabilities.h
+index 81147af8..ee54864f 100644
+--- a/src/android/camera_capabilities.h
++++ b/src/android/camera_capabilities.h
+@@ -78,6 +78,8 @@ private:
+ 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
+ 
+ 	std::vector<Camera3StreamConfiguration> streamConfigurations_;
++	/* Picture sizes the ISP cannot make, and the native size to scale. */
++	std::map<libcamera::Size, libcamera::Size> scaledSizes_;
+ 	std::map<int, libcamera::PixelFormat> formatsMap_;
+ 	std::unique_ptr<CameraMetadata> staticMetadata_;
+ 	unsigned int maxJpegBufferSize_;
