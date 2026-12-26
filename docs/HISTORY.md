@@ -198,13 +198,15 @@ Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `
 
 ## Boot time: 6.12 against 4.19
 
-Same tablet and same HyperOS 4 build, from kernel start to the end of the boot animation, read from saved logs: about **36 s on 4.19** and **91 s on 6.12**. OneUI on 6.12 has the same wait for the sensors.
+Same tablet and same HyperOS 4 build, from kernel start to the end of the boot animation, read from saved logs: about **36 s on 4.19** and **91 s on 6.12**. With the changes below: 🟩 **55.8 s** (one boot, 2026-12-26, boot camx v3 + test vendor `bootrapido_v1`). OneUI on 6.12 has the same wait for the sensors.
 
 | Where (cause) | 4.19 | 6.12 | State |
 |------|---:|---:|--------|
-| Sensors: `system_server` waits for the sensors HAL, which waits for the DSP. `hexagonrpcd` refused the about 210 registry writes that the DSP does on every boot and the DSP tried each one ten times. Proven by the logs | 1.75 s | 48 s | 🟨 `tools/sensors/hexagonrpc/0001`: the writes are accepted and thrown away. Tested against a simulated DSP only |
-| CPU: 4.19 boots with the `performance` governor (its config says so), 6.12 with `schedutil`. Short CPU-bound steps take 2.5 to 4.6 times longer. Likely, not proven | | | 🟨 `tools/boot/init.k612.boot.rc`: `performance` until `sys.boot_completed=1` |
+| Sensors: `system_server` waits for the sensors HAL, which waits for the DSP. `hexagonrpcd` refused the about 210 registry writes that the DSP does on every boot and the DSP tried each one ten times. Proven by the logs | 1.75 s | 48 s | 🟩 `tools/sensors/hexagonrpc/0001`: the writes are accepted and thrown away. From the start of the sensors service to the start of the HAL: 52.3 s before, 4.5 s now. 32 sensors, no refused call in the log |
+| CPU: 4.19 boots with the `performance` governor (its config says so), 6.12 with `schedutil`. Short CPU-bound steps take 2.5 to 4.6 times longer. | | | 🟩 `tools/boot/init.k612.boot.rc`: `performance` until `sys.boot_completed=1`; zygote preload went from 8.0 s to 3.2 s (4.19: 4.7 s) and the tablet is back on `schedutil` after boot |
 | eMMC: HS200 without command queue on 6.12, HS400 with enhanced strobe and command queue on 4.19 | | | ⬜ needs a device tree change and its own test (storage) |
 | SELinux policy compiled on every boot | 2.65 s | 3.4 s | ⬜ a `precompiled_sepolicy` with the right hashes would avoid it, on both kernels |
 
-`tools/boot/build_vendor_bootfast.sh` makes the test vendor from an existing 6.12 vendor image. Not flashed yet.
+`tools/boot/build_vendor_bootfast.sh` makes the test vendor from an existing 6.12 vendor image.
+
+Still open: about 20 s more than 4.19, half of it before zygote starts (23.0 s against 13.8 s). One page allocation failure of `kswapd0` while writing to zram at 59 s (about 2 MB free), not seen in the earlier logs: watch the next boots. Sleep with this vendor not measured yet.
