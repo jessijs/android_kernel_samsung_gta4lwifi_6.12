@@ -4,12 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [ "6.12-*" ]
-    paths: [ ".github/workflows/build-phase8-tools.yml" ]
+    paths: [ ".github/workflows/build-phase8-tools.yml", "tools/sensors/hexagonrpc/**" ]
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+
       - name: Install ARM64 cross-compiler + meson
         run: |
           sudo apt-get update -qq
@@ -18,9 +20,12 @@ jobs:
 
       - name: Build static hexagonrpcd
         run: |
-          git clone --depth 1 https://github.com/linux-msm/hexagonrpc.git
+          git clone https://github.com/linux-msm/hexagonrpc.git
           cd hexagonrpc
+          # same upstream commit as the binary in use since phase 8
+          git checkout -q 3702396
           git log --oneline -1
+          git apply ../tools/sensors/hexagonrpc/*.patch
           # one self-contained binary for Android: link the helper library statically
           # (library() honours default_library=static and still accepts soversion)
           sed -i 's/shared_library(/library(/' libhexagonrpc/meson.build

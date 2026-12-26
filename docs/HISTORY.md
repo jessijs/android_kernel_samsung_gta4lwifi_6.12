@@ -195,3 +195,16 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 - Newer Adreno userspace, and the final choice between Mesa and KGSL.
 
 Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
+
+## Boot time: 6.12 against 4.19
+
+Same tablet and same HyperOS 4 build, from kernel start to the end of the boot animation, read from saved logs: about **36 s on 4.19** and **91 s on 6.12**. OneUI on 6.12 has the same wait for the sensors.
+
+| Where (cause) | 4.19 | 6.12 | State |
+|------|---:|---:|--------|
+| Sensors: `system_server` waits for the sensors HAL, which waits for the DSP. `hexagonrpcd` refused the about 210 registry writes that the DSP does on every boot and the DSP tried each one ten times. Proven by the logs | 1.75 s | 48 s | 🟨 `tools/sensors/hexagonrpc/0001`: the writes are accepted and thrown away. Tested against a simulated DSP only |
+| CPU: 4.19 boots with the `performance` governor (its config says so), 6.12 with `schedutil`. Short CPU-bound steps take 2.5 to 4.6 times longer. Likely, not proven | | | 🟨 `tools/boot/init.k612.boot.rc`: `performance` until `sys.boot_completed=1` |
+| eMMC: HS200 without command queue on 6.12, HS400 with enhanced strobe and command queue on 4.19 | | | ⬜ needs a device tree change and its own test (storage) |
+| SELinux policy compiled on every boot | 2.65 s | 3.4 s | ⬜ a `precompiled_sepolicy` with the right hashes would avoid it, on both kernels |
+
+`tools/boot/build_vendor_bootfast.sh` makes the test vendor from an existing 6.12 vendor image. Not flashed yet.

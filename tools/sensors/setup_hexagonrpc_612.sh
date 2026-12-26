@@ -11,6 +11,7 @@ ln -sfn /vendor/etc/acdbdata $R/acdb
 ln -sfn /vendor/dsp $R/dsp
 ln -sfn /vendor/etc/sensors/config $R/sensors/config
 ln -sfn /mnt/vendor/persist/sensors/registry/registry $R/sensors/registry
+ln -sfn /mnt/vendor/persist/sensors/registry/sns_reg_version $R/sensors/sns_reg_version
 ln -sfn /vendor/etc/sensors/sns_reg_config $R/sensors/sns_reg.conf
 # soc0: real upstream values + the downstream-only names the sensorspd asks for
 # (SMEM: hardware_platform 11 = QRD, subtype 0, platform_version 65536)
