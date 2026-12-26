@@ -219,9 +219,13 @@ On the first boot all probes read ID 0 and Android saw no camera. The kernel log
 
 With the patch Android lists both cameras: the S5K4H7 (Dongci module, 3264x2448) and the Hi-556 (2592x1944). The rear calibration is read, 896 bytes, and the camera service no longer restarts.
 
+### 🟩 12.6 Preview, photo and focus on both cameras
+
+The first session ended with "Error configuring session" in the app. The camera service crashed on the first frames, because CamX uses OpenCL to scale and convert the image and the KGSL test vendor did not have `libllvm-qcom.so`, the OpenCL compiler. With the library loaded from memory (a read-only overlay on `/vendor/lib64`) both cameras work: sharp preview with natural colours, photos of 3264x2448 (rear) and 2592x1944 (front), rear autofocus, and no crash of the service. The library goes into the next test vendor.
+
 ### ⬜ Open
 
-- In this order: preview, photo, focus, video, sleep, SELinux.
+- Video, sleep, SELinux, and a boot with the library inside the vendor.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
 - The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
 
