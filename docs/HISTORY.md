@@ -210,3 +210,9 @@ Same tablet and same HyperOS 4 build, from kernel start to the end of the boot a
 `tools/boot/build_vendor_bootfast.sh` makes the test vendor from an existing 6.12 vendor image.
 
 Still open: about 20 s more than 4.19, half of it before zygote starts (23.0 s against 13.8 s). One page allocation failure of `kswapd0` while writing to zram at 59 s (about 2 MB free), not seen in the earlier logs: watch the next boots. Sleep with this vendor not measured yet.
+
+### Auto brightness on HyperOS
+
+Found while checking the sensors after the change above, and older than it: with auto brightness on, the screen follows the light at 1/255 per second (about 159 s from the dimmest level to flashlight level), so it seems not to react. The light sensor and the target brightness are right. HyperOS works out the speed in nits and the ROM has no nits table for this panel. 🟨 `tools/display/display_id_0.xml` adds one (400 nits is an estimate) and `tools/display/add_displayconfig.sh` puts it in a vendor image; by the code of the ROM the same change takes about 4 s up and 20 s down. Test vendor `bootrapido_v2` built, not flashed. The file only works on 6.12, where the panel is display id 0.
+
+The precompiled SELinux policy is left for the final package: init reads it from the `odm` partition, its hashes do not cover the vendor policy, so an old one is loaded without a warning after any change there, and it saves about 3 s.
