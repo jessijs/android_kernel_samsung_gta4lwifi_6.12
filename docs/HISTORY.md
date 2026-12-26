@@ -239,6 +239,7 @@ The tablet rebooted by itself 27 seconds after the camera was closed. The log sh
 
 ### ⬜ Open
 
+- Screen off with the camera open: the system suspended before the app closed the camera, and the sensor stayed on. `camera/patches/0006` keeps the system awake until the sensor is off; not tested on the tablet yet.
 - SELinux: the camera service is still permissive.
 - Why the GPU hung in the launcher.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.

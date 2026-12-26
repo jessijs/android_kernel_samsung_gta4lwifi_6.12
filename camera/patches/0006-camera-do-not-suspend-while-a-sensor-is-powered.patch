@@ -1,0 +1,114 @@
+From b303bafea1b8e21c9751ba906dc6d1ded9866744 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sat, 26 Dec 2026 16:08:17 +0000
+Subject: [PATCH] camera: do not suspend while a sensor is powered
+
+With the front camera open, turning the screen off suspended the system
+before the app had closed the camera. The rails and clocks stayed on during
+the sleep, and on resume the stream off timed out on the CCI. Hold a wakeup
+source from the power up of a sensor to its power down.
+---
+ .../cam_sensor/cam_sensor_core.c              | 23 ++++++++++++++++++-
+ .../cam_sensor/cam_sensor_dev.c               |  4 ++++
+ .../cam_sensor/cam_sensor_dev.h               |  1 +
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
+index 04c9df41..e4db1c32 100644
+--- a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
++++ b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
+@@ -2564,6 +2564,17 @@ int cam_sensor_power_up(struct cam_sensor_ctrl_t *s_ctrl)
+ #ifdef CONFIG_SPECTRA_SENSOR_SYSFS_UTIL
+ 	s_ctrl->pwr_ref_cnt++;
+ #endif /*CONFIG_SPECTRA_SENSOR_SYSFS_UTIL*/
++
++	/*
++	 * Turning the screen off suspends the system before the app has closed
++	 * the camera. The rails then stay on for the whole sleep. Stay awake
++	 * until the sensor is off.
++	 */
++	if (!s_ctrl->power_ws)
++		s_ctrl->power_ws = wakeup_source_register(soc_info->dev,
++			"cam_sensor_power");
++	__pm_stay_awake(s_ctrl->power_ws);
++
+ 	return rc;
+ 
+ cci_failure:
+@@ -2574,7 +2585,7 @@ int cam_sensor_power_up(struct cam_sensor_ctrl_t *s_ctrl)
+ 
+ }
+ 
+-int cam_sensor_power_down(struct cam_sensor_ctrl_t *s_ctrl)
++static int cam_sensor_do_power_down(struct cam_sensor_ctrl_t *s_ctrl)
+ {
+ 	struct cam_sensor_power_ctrl_t *power_info;
+ 	struct cam_hw_soc_info *soc_info;
+@@ -2653,6 +2664,16 @@ int cam_sensor_power_down(struct cam_sensor_ctrl_t *s_ctrl)
+ 	return rc;
+ }
+ 
++int cam_sensor_power_down(struct cam_sensor_ctrl_t *s_ctrl)
++{
++	int rc = cam_sensor_do_power_down(s_ctrl);
++
++	if (s_ctrl)
++		__pm_relax(s_ctrl->power_ws);
++
++	return rc;
++}
++
+ int cam_sensor_apply_settings(struct cam_sensor_ctrl_t *s_ctrl,
+ 	int64_t req_id, enum cam_sensor_packet_opcodes opcode)
+ {
+diff --git a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
+index 736f7c04..76af065c 100644
+--- a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
++++ b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
+@@ -327,6 +327,7 @@ static int cam_sensor_i2c_component_bind(struct device *dev,
+ free_frame_skip:
+ 	kfree(s_ctrl->i2c_data.frame_skip);
+ free_fsync:
++	wakeup_source_unregister(s_ctrl->power_ws);
+ 	kfree(s_ctrl->per_frame_fsync);
+ free_perframe:
+ 	kfree(s_ctrl->i2c_data.per_frame);
+@@ -368,6 +369,7 @@ static void cam_sensor_i2c_component_unbind(struct device *dev,
+ 	cam_sensor_release_power_domain(s_ctrl);
+ 	cam_unregister_subdev(&(s_ctrl->v4l2_dev_str));
+ 
++	wakeup_source_unregister(s_ctrl->power_ws);
+ 	kfree(s_ctrl->per_frame_fsync);
+ 	kfree(s_ctrl->i2c_data.per_frame);
+ 	kfree(s_ctrl->i2c_data.frame_skip);
+@@ -577,6 +579,7 @@ static int cam_sensor_component_bind(struct device *dev,
+ free_frame_skip:
+ 	kfree(s_ctrl->i2c_data.frame_skip);
+ free_fsync:
++	wakeup_source_unregister(s_ctrl->power_ws);
+ 	kfree(s_ctrl->per_frame_fsync);
+ free_perframe:
+ 	kfree(s_ctrl->i2c_data.per_frame);
+@@ -625,6 +628,7 @@ static void cam_sensor_component_unbind(struct device *dev,
+ 		devm_clk_put(soc_info->dev, soc_info->clk[i]);
+ 	}
+ 
++	wakeup_source_unregister(s_ctrl->power_ws);
+ 	kfree(s_ctrl->per_frame_fsync);
+ 	kfree(s_ctrl->i2c_data.per_frame);
+ 	kfree(s_ctrl->i2c_data.frame_skip);
+diff --git a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.h b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.h
+index cd97bfe2..bffddbcf 100644
+--- a/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.h
++++ b/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.h
+@@ -176,6 +176,7 @@ struct cam_sensor_ctrl_t {
+ 	bool                           hw_no_ops;
+ 	bool                           aon_partial_bridge_active;
+ 	struct wakeup_source           *aon_ws;
++	struct wakeup_source           *power_ws;
+ 	bool                           aon_pmic_bridge_required;
+ 	bool                           hw_no_probe_pw_ops;
+ 	bool                           fsync_blob_ready;
+-- 
+2.43.0
+
