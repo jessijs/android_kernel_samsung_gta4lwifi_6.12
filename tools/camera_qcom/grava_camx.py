@@ -1,7 +1,7 @@
 """Teste da camera da Qualcomm no SM-T500: grava vendor e boot numa so ida ao recovery (Advanced > Enable ADB). Nao toca em mais nada e nao reinicia.
 Uso: python grava_camx.py              confere tudo e nao grava (sistema ligado ou recovery)
      python grava_camx.py camx         grava vendor camx v1 e boot camx v1 (so com a frase escrita do Joao)
-     python grava_camx.py camx2 boot   troca so o boot pelo boot camx v2 (com a frase escrita do Joao)
+     python grava_camx.py camx2        grava vendor camx v2 e boot camx v2 (so com a frase escrita do Joao)
      python grava_camx.py v4 | v3      volta ao vendor e ao boot KGSL v4 ou v3 (camera de antes)
      python grava_camx.py camx boot    so uma das duas partes (vendor ou boot)
 Pode rodar de novo se o USB cair: o que ja esta certo nao e regravado."""
@@ -13,8 +13,8 @@ exec('\n'.join(l for l in s[a:b].splitlines() if not l.startswith('IMG =')))
 V = C + r'\volta'
 H1 = json.load(open(CO + 'hashes.json')); H = {'v3': {'vendor': 'c62cb97a2295e51a537285714c58ce846fd2aa70e6250da5c8214657685b37ad', 'boot': '2741a6cf41cefdb6e4be0ca46fa8e8b121e1827ba5afa61600e4f72d9cb98391'},
      'v4': {'vendor': '8a9882607fdc4d60865f7d927f85a37e7c457fe8bd5d73d9cba39005c97a948a', 'boot': 'c197d309ae9a4389ee50ee10db20357b8682e83ba5aecb0ab0d089a04dadc091'},
-     'camx': H1, 'camx2': dict(H1, boot=json.load(open(CO + 'hashes_v2.json'))['boot'])}
-F = lambda n, v: CO + {'vendor': 'vendor_equinox_612_camx_v1.img', 'boot': 'boot_camx_v2.img' if v == 'camx2' else 'boot_camx_v1.img'}[n] if v.startswith('camx') else O + {'vendor': f'vendor_equinox_612_kgsl_{v}.img', 'boot': f'boot_kgsl_{v}.img'}[n]
+     'camx': H1, 'camx2': json.load(open(CO + 'hashes_v2.json'))}
+F = lambda n, v: CO + {'vendor': 'vendor_equinox_612_camx_', 'boot': 'boot_camx_'}[n] + ('v2.img' if v == 'camx2' else 'v1.img') if v.startswith('camx') else O + {'vendor': f'vendor_equinox_612_kgsl_{v}.img', 'boot': f'boot_kgsl_{v}.img'}[n]
 modo = sys.argv[1] if len(sys.argv) > 1 else ''; partes = sys.argv[2:] or ['vendor', 'boot']   # boot por ultimo
 if modo not in ('', *H) or len(sys.argv) > 3 or not set(partes) <= {'vendor', 'boot'}: sys.exit(__doc__)
 for v in H:
@@ -23,7 +23,7 @@ for v in H:
 T = {v: {n: os.path.getsize(F(n, v)) for n in DEV} for v in H}
 assert len({T[v]['vendor'] for v in H}) == 1 and T['camx']['vendor'] % 4096 == 0
 cl = {open(F('boot', v), 'rb').read(576)[64:] for v in H}; assert len(cl) == 1 and b'msm_kgsl.enable=1' in cl.pop(), 'cmdline do boot mudou'
-print('PC: v3 e v4 (volta) e camx com o sha256 certo; mesma cmdline nos tres boots')
+print('PC: v3 e v4 (volta), camx e camx2 com o sha256 certo; mesma cmdline nos boots')
 try: est = adb('get-state')
 except Queda as e: sys.exit(f'ERRO: sem tablet: {e}. Nada foi gravado.')
 if est == 'device':
