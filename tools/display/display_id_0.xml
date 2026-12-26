@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Brightness of the SM-T500 panel in nits, for kernel 6.12 (the panel is display id 0 there).
+  HyperOS turns the auto brightness speed into nits per second. Without this table the
+  speed falls to the minimum, 1/255 per second, and the screen seems not to react.
+  400 nits at full backlight is an estimate for this LCD, it was not measured.
+-->
+<displayConfiguration>
+    <name>gta4lwifi LCD</name>
+    <screenBrightnessMap interpolation="linear">
+        <point><value>0.0</value><nits>2.0</nits></point>
+        <point><value>1.0</value><nits>400.0</nits></point>
+    </screenBrightnessMap>
+    <screenBrightnessDefault>0.4</screenBrightnessDefault>
+</displayConfiguration>
