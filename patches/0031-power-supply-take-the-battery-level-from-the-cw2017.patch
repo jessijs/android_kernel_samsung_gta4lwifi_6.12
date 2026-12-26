@@ -1,0 +1,416 @@
+From b6f7cba63dd2a361b885e3e0449c741ce5fc1142 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sat, 26 Dec 2026 16:21:14 +0000
+Subject: [PATCH] power: supply: take the battery level from the CW2017 gauge
+
+The SM-T500 has a CellWise CW2017 fuel gauge (QUP SE2 I2C, 0x63) that the
+stock kernel uses for the battery level. It is powered by the battery, so its
+state survives reboots. We ignored it and used a coulomb counter on the PMI632
+QG ADC, saved in the QG SDAM slot that the stock recovery also writes: the
+level jumped on reboots through the recovery (96 -> 79, 82 -> 93, 90 -> 78 on
+2026-12-26, while the gauge read 77, 85 and 80).
+
+Add a read-only CW2017 driver and make pmi632_chg_lite use its level and
+temperature. The counter stays as the fallback, seeded from the last gauge
+reading, with two errors fixed:
+
+- the level was held at 100 % for as long as the charger reported "full",
+  even with the battery feeding the load; set it only when a charge ends
+- an old sleep OCV was applied again on every wakeup, also with the charger on
+---
+ drivers/power/supply/Kconfig           |   9 ++
+ drivers/power/supply/Makefile          |   1 +
+ drivers/power/supply/cw2017_lite.c     | 156 +++++++++++++++++++++++++
+ drivers/power/supply/cw2017_lite.h     |  28 +++++
+ drivers/power/supply/pmi632_chg_lite.c |  76 ++++++++++--
+ 5 files changed, 260 insertions(+), 10 deletions(-)
+ create mode 100644 drivers/power/supply/cw2017_lite.c
+ create mode 100644 drivers/power/supply/cw2017_lite.h
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index e65eae5..f403c7e 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -999,6 +999,15 @@ config BATTERY_UG3105
+ 	  device is off or suspended, the functionality of this driver is
+ 	  limited to reporting capacity only.
+ 
++config FUEL_GAUGE_CW2017_LITE
++	bool "CellWise CW2017 fuel gauge (read-only)"
++	depends on I2C=y
++	depends on OF
++	help
++	  Read-only access to the CellWise CW2017 fuel gauge of the Samsung
++	  Galaxy Tab A7 10.4 (SM-T500). CHARGER_PMI632_LITE takes the battery
++	  level and temperature from it when the gauge has a profile loaded.
++
+ config CHARGER_PMI632_LITE
+ 	tristate "Qualcomm PMI632 charger/battery status (read-only)"
+ 	depends on MFD_SPMI_PMIC || COMPILE_TEST
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 2d755de..3f9907e 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -115,6 +115,7 @@ obj-$(CONFIG_BATTERY_ACER_A500)	+= acer_a500_battery.o
+ obj-$(CONFIG_BATTERY_SURFACE)	+= surface_battery.o
+ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
++obj-$(CONFIG_FUEL_GAUGE_CW2017_LITE)	+= cw2017_lite.o
+ obj-$(CONFIG_CHARGER_PMI632_LITE)	+= pmi632_chg_lite.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_pmi8998_charger.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+diff --git a/drivers/power/supply/cw2017_lite.c b/drivers/power/supply/cw2017_lite.c
+new file mode 100644
+index 0000000..d98f708
+--- /dev/null
++++ b/drivers/power/supply/cw2017_lite.c
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Read-only driver for the CellWise CW2017 fuel gauge
++ * (Samsung Galaxy Tab A7 SM-T500 "gta4lwifi", QUP SE2 I2C, address 0x63).
++ *
++ * The gauge is powered by the battery, so its state of charge survives
++ * reboots and does not depend on which kernel ran last. The battery profile is
++ * loaded by the stock kernel (also by the recovery) and stays in the chip
++ * while the battery is connected. This driver never writes to the chip: with
++ * no profile loaded it reports -ENODATA, and pmi632_chg_lite keeps using its
++ * own coulomb counter.
++ *
++ * It registers no power supply. pmi632_chg_lite owns "battery" and reads the
++ * gauge through cw2017_lite_read().
++ */
++#include <linux/bits.h>
++#include <linux/i2c.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm.h>
++
++#include "cw2017_lite.h"
++
++#define CW2017_VERSION		0x00
++#define CW2017_VCELL		0x02	/* 14 bits, 312.5 uV */
++#define CW2017_SOC		0x04	/* 1/256 % */
++#define CW2017_TEMP		0x06	/* 0.5 C, from -40 C */
++#define CW2017_CONFIG		0x08
++#define CW2017_CONFIG_MODE	GENMASK(7, 4)	/* 0 = running */
++#define CW2017_SOC_ALERT	0x0b
++#define CW2017_UPDATE_FLAG	BIT(7)	/* set by the stock driver with the profile */
++
++static DEFINE_MUTEX(cw2017_lock);
++static struct i2c_client *cw2017_client;
++static bool cw2017_suspended;
++
++static int cw2017_read_locked(struct i2c_client *client, struct cw2017_data *data)
++{
++	int config, alert, soc, vcell, temp;
++
++	config = i2c_smbus_read_byte_data(client, CW2017_CONFIG);
++	if (config < 0)
++		return config;
++	alert = i2c_smbus_read_byte_data(client, CW2017_SOC_ALERT);
++	if (alert < 0)
++		return alert;
++	if ((config & CW2017_CONFIG_MODE) || !(alert & CW2017_UPDATE_FLAG))
++		return -ENODATA;
++
++	soc = i2c_smbus_read_word_swapped(client, CW2017_SOC);
++	if (soc < 0)
++		return soc;
++	vcell = i2c_smbus_read_word_swapped(client, CW2017_VCELL);
++	if (vcell < 0)
++		return vcell;
++	temp = i2c_smbus_read_byte_data(client, CW2017_TEMP);
++	if (temp < 0)
++		return temp;
++
++	data->uv = (vcell & GENMASK(13, 0)) * 625 / 2;
++	/* outside its working range the gauge has not converted yet */
++	if ((soc >> 8) > 100 || data->uv < 2500000 || data->uv > 4700000)
++		return -ENODATA;
++	data->soc = min(soc * 100 / 256, 10000);
++	data->temp = temp * 5 - 400;
++	data->temp_ok = temp > 0 && temp < 0xff;
++	return 0;
++}
++
++int cw2017_lite_read(struct cw2017_data *data)
++{
++	int rc;
++
++	mutex_lock(&cw2017_lock);
++	if (!cw2017_client)
++		rc = -ENODEV;
++	else if (cw2017_suspended)
++		rc = -EAGAIN;
++	else
++		rc = cw2017_read_locked(cw2017_client, data);
++	mutex_unlock(&cw2017_lock);
++	return rc;
++}
++EXPORT_SYMBOL_GPL(cw2017_lite_read);
++
++static int cw2017_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct cw2017_data data;
++	int version, rc;
++
++	version = i2c_smbus_read_byte_data(client, CW2017_VERSION);
++	if (version < 0)
++		return dev_err_probe(dev, version, "CW2017 does not answer\n");
++
++	mutex_lock(&cw2017_lock);
++	rc = cw2017_read_locked(client, &data);
++	cw2017_client = client;
++	mutex_unlock(&cw2017_lock);
++
++	if (rc)
++		dev_warn(dev, "version 0x%02x, no valid reading (%d): profile not loaded?\n",
++			 version, rc);
++	else
++		dev_info(dev, "version 0x%02x, SOC %d.%02d%%, %d mV, temp %d dC\n",
++			 version, data.soc / 100, data.soc % 100, data.uv / 1000,
++			 data.temp);
++	return 0;
++}
++
++static void cw2017_remove(struct i2c_client *client)
++{
++	mutex_lock(&cw2017_lock);
++	cw2017_client = NULL;
++	mutex_unlock(&cw2017_lock);
++}
++
++/* The battery poll can run late in suspend, when the I2C controller is off */
++static int cw2017_suspend(struct device *dev)
++{
++	mutex_lock(&cw2017_lock);
++	cw2017_suspended = true;
++	mutex_unlock(&cw2017_lock);
++	return 0;
++}
++
++static int cw2017_resume(struct device *dev)
++{
++	mutex_lock(&cw2017_lock);
++	cw2017_suspended = false;
++	mutex_unlock(&cw2017_lock);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(cw2017_pm_ops, cw2017_suspend, cw2017_resume);
++
++static const struct of_device_id cw2017_of_match[] = {
++	{ .compatible = "cellwise,cw2017" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, cw2017_of_match);
++
++static struct i2c_driver cw2017_driver = {
++	.probe = cw2017_probe,
++	.remove = cw2017_remove,
++	.driver = {
++		.name = "cw2017-lite",
++		.of_match_table = cw2017_of_match,
++		.pm = pm_sleep_ptr(&cw2017_pm_ops),
++	},
++};
++module_i2c_driver(cw2017_driver);
++
++MODULE_DESCRIPTION("CellWise CW2017 fuel gauge, read-only (gta4lwifi)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/cw2017_lite.h b/drivers/power/supply/cw2017_lite.h
+new file mode 100644
+index 0000000..7eb36c1
+--- /dev/null
++++ b/drivers/power/supply/cw2017_lite.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _CW2017_LITE_H
++#define _CW2017_LITE_H
++
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++
++struct cw2017_data {
++	int soc;	/* 0.01 % */
++	int uv;		/* cell voltage, uV */
++	int temp;	/* 0.1 C */
++	bool temp_ok;	/* false when the NTC looks open or shorted */
++};
++
++/*
++ * 0 on success; -ENODEV before the gauge has probed, -EAGAIN while the system
++ * is suspending, -ENODATA when the gauge has no battery profile loaded.
++ */
++#if IS_ENABLED(CONFIG_FUEL_GAUGE_CW2017_LITE)
++int cw2017_lite_read(struct cw2017_data *data);
++#else
++static inline int cw2017_lite_read(struct cw2017_data *data)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif
+diff --git a/drivers/power/supply/pmi632_chg_lite.c b/drivers/power/supply/pmi632_chg_lite.c
+index c316760..7de1439 100644
+--- a/drivers/power/supply/pmi632_chg_lite.c
++++ b/drivers/power/supply/pmi632_chg_lite.c
+@@ -21,10 +21,12 @@
+  * Register map from the downstream 4.19 smb5-reg.h (SMB5 status enum starts
+  * with INHIBIT_CHARGE = 0, unlike SMB2).
+  *
+- * Capacity: a small coulomb counter on top of the PMI632 QG ADC (read-only).
+- * It starts from the QG power-on OCV mapped through the stock 7040 mAh QG
++ * Capacity: the CW2017 fuel gauge (cw2017_lite), which keeps its state across
++ * reboots, as on the stock kernel. The rest is the fallback for when the gauge
++ * gives no valid reading: a small coulomb counter on top of the PMI632 QG ADC
++ * (read-only). It starts from the QG power-on OCV mapped through the stock 7040 mAh QG
+  * profile, integrates the QG battery current every 10 s, resyncs to the QG
+- * sleep "good OCV" after suspend, snaps to 100 % on charge termination and
++ * sleep "good OCV" after suspend, snaps to 100 % when a charge ends and
+  * follows the voltage near empty. Battery temperature comes from the ADC5
+  * BAT_THERM channel when the DT provides it.
+  */
+@@ -44,6 +46,8 @@
+ #include <linux/usb/gadget.h>
+ #include <linux/workqueue.h>
+ 
++#include "cw2017_lite.h"
++
+ #define CHGR_BASE			0x1000
+ #define DCDC_BASE			0x1100
+ #define USBIN_BASE			0x1300
+@@ -121,6 +125,8 @@ enum {
+ #define POLL_MS		10000
+ #define STEP_50MA	50000
+ #define DESIGN_UAH	7040000LL	/* SM-T500 battery, 7040 mAh */
++#define CW_MAX_FAILS	6	/* polls that keep the last gauge reading */
++#define CW_WAIT_S	60	/* after boot, poll faster until the gauge answers */
+ #define SLEEP_UA	15000		/* assumed drain while suspended */
+ 
+ struct pmi632_chg {
+@@ -137,6 +143,10 @@ struct pmi632_chg {
+ 	int ibat_ua;			/* >0 discharging (QG sign) */
+ 	u16 last_good_ocv;
+ 	ktime_t last_ts;
++	/* CW2017 fuel gauge, cached by the poll */
++	struct cw2017_data cw;
++	bool cw_ok;
++	int cw_fails;
+ 	/* wall charger input current limit */
+ 	bool dcp_hc;
+ 	unsigned int icl_cfg_saved, icl_opts_saved;
+@@ -352,23 +362,56 @@ static void pmi632_qg_init(struct pmi632_chg *chg)
+ 	chg->last_ts = ktime_get_boottime();
+ }
+ 
+-/* Coulomb counter step; called from the poll work */
++/* Take the level from the CW2017; false = use the coulomb counter */
++static bool pmi632_cw_update(struct pmi632_chg *chg)
++{
++	struct cw2017_data cw;
++	int rc = cw2017_lite_read(&cw);
++
++	if (!rc) {
++		if (!chg->cw_ok)
++			dev_info(chg->dev, "SOC %d.%02d%% from CW2017 (was %lld%%)\n",
++				 cw.soc / 100, cw.soc % 100,
++				 div64_s64(chg->charge_uah * 100, DESIGN_UAH));
++		chg->cw = cw;
++		chg->cw_ok = true;
++		chg->cw_fails = 0;
++		/* the counter goes on from here if the gauge stops answering */
++		chg->charge_uah = div_s64(DESIGN_UAH * cw.soc, 10000);
++		return true;
++	}
++	if (!chg->cw_ok)
++		return false;
++	if (rc == -EAGAIN || ++chg->cw_fails < CW_MAX_FAILS)
++		return true;
++	dev_warn(chg->dev, "CW2017 lost (%d), using the coulomb counter\n", rc);
++	chg->cw_ok = false;
++	return false;
++}
++
++/* Battery level step; called from the poll work */
+ static void pmi632_qg_update(struct pmi632_chg *chg, int status)
+ {
+ 	ktime_t now = ktime_get_boottime();
+ 	s64 dt_ms = ktime_ms_delta(now, chg->last_ts);
++	bool cw = pmi632_cw_update(chg);
+ 	u16 ocv;
+ 	int ua, uv;
+ 
+ 	chg->last_ts = now;
+-	if (!chg->qg_ok)
++	if (cw || !chg->qg_ok)
+ 		return;
+ 
+-	/* the QG takes a "good OCV" while the system sleeps: resync to it */
++	/*
++	 * The QG takes a "good OCV" while the system sleeps: resync to it. The
++	 * register goes back to invalid in between, so remember only valid
++	 * values: the same OCV coming back is an old one.
++	 */
+ 	if (!pmi632_read16(chg, QG_S3_GOOD_OCV_V_DATA0, &ocv) &&
+-	    ocv != chg->last_good_ocv) {
++	    ocv && ocv != QG_V_INVALID && ocv != chg->last_good_ocv) {
+ 		chg->last_good_ocv = ocv;
+-		if (ocv && ocv != QG_V_INVALID) {
++		/* with the charger on it is not an open-circuit voltage */
++		if (status == POWER_SUPPLY_STATUS_DISCHARGING) {
+ 			pmi632_soc_from_ocv(chg, pmi632_qg_vraw_to_uv(ocv), "sleep");
+ 			dt_ms = 0;
+ 		}
+@@ -383,7 +426,9 @@ static void pmi632_qg_update(struct pmi632_chg *chg, int status)
+ 		chg->charge_uah -= div_s64((s64)ua * dt_ms, 3600000);
+ 	chg->ibat_ua = ua;
+ 
+-	if (status == POWER_SUPPLY_STATUS_FULL)
++	/* only when a charge ends: the battery can still feed the load later */
++	if (status == POWER_SUPPLY_STATUS_FULL &&
++	    chg->last_status == POWER_SUPPLY_STATUS_CHARGING)
+ 		chg->charge_uah = DESIGN_UAH;
+ 	/* near empty the voltage is the better witness */
+ 	if (status == POWER_SUPPLY_STATUS_DISCHARGING && !pmi632_vbat_uv(chg, &uv) &&
+@@ -398,7 +443,12 @@ static void pmi632_qg_update(struct pmi632_chg *chg, int status)
+ 
+ static int pmi632_capacity(struct pmi632_chg *chg)
+ {
+-	int pct = div64_s64(chg->charge_uah * 100 + DESIGN_UAH / 2, DESIGN_UAH);
++	int pct;
++
++	if (chg->cw_ok)
++		return chg->cw.soc / 100;
++
++	pct = div64_s64(chg->charge_uah * 100 + DESIGN_UAH / 2, DESIGN_UAH);
+ 
+ 	/* keep 100 % only when the charger says so */
+ 	if (pct >= 100 && pmi632_bat_status(chg) == POWER_SUPPLY_STATUS_CHARGING)
+@@ -468,6 +518,8 @@ static int pmi632_bat_temp(struct pmi632_chg *chg)
+ {
+ 	int uv, mv, dc;
+ 
++	if (chg->cw_ok && chg->cw.temp_ok)
++		return chg->cw.temp;
+ 	if (!chg->bat_therm || iio_read_channel_processed(chg->bat_therm, &uv) < 0)
+ 		return 250;
+ 	mv = uv / 1000;
+@@ -781,6 +833,10 @@ static void pmi632_work(struct work_struct *work)
+ 		delay_ms = 1000;
+ 	}
+ 	mutex_unlock(&chg->wake_lock);
++	/* the gauge may probe after us: do not show the estimate for long */
++	if (IS_ENABLED(CONFIG_FUEL_GAUGE_CW2017_LITE) && !chg->cw_ok &&
++	    ktime_get_boottime_seconds() < CW_WAIT_S)
++		delay_ms = 1000;
+ 
+ 	chg->last_online = online;
+ 	chg->last_status = status;
+-- 
+2.43.0
+

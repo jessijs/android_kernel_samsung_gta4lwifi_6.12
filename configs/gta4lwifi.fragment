@@ -202,6 +202,8 @@ CONFIG_NVMEM_SPMI_SDAM=y
 
 # Phase 6B: PMI632 SMB5 charger/battery status (read-only)
 CONFIG_CHARGER_PMI632_LITE=y
+# CellWise CW2017 fuel gauge (read-only): battery level that survives reboots
+CONFIG_FUEL_GAUGE_CW2017_LITE=y
 
 # Phase 6: PM6125 RTC (read-only, offset kept by time_daemon)
 CONFIG_RTC_DRV_PM8XXX=y
