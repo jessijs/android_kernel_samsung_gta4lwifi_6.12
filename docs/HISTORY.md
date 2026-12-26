@@ -221,11 +221,20 @@ With the patch Android lists both cameras: the S5K4H7 (Dongci module, 3264x2448)
 
 ### 🟩 12.6 Preview, photo and focus on both cameras
 
-The first session ended with "Error configuring session" in the app. The camera service crashed on the first frames, because CamX uses OpenCL to scale and convert the image and the KGSL test vendor did not have `libllvm-qcom.so`, the OpenCL compiler. With the library loaded from memory (a read-only overlay on `/vendor/lib64`) both cameras work: sharp preview with natural colours, photos of 3264x2448 (rear) and 2592x1944 (front), rear autofocus, and no crash of the service. The library goes into the next test vendor.
+The first session ended with "Error configuring session" in the app. The camera service crashed on the first frames, because CamX uses OpenCL to scale and convert the image and the KGSL test vendor did not have `libllvm-qcom.so`, the OpenCL compiler. With the library loaded from memory (a read-only overlay on `/vendor/lib64`) both cameras work: sharp preview with natural colours, photos of 3264x2448 (rear) and 2592x1944 (front), rear autofocus, and no crash of the service. The second test vendor carries the library.
+
+### 🟩 12.7 Video, and a boot with the library in the vendor
+
+After a normal boot, SELinux enforcing and no overlay, both cameras take normal photos and the rear one records 1080p video. The video encoder and decoder run on the CPU: the Qualcomm OMX components do not open on this kernel, which is not a camera problem.
+
+### 🟨 12.8 Panic in the KGSL snapshot (`kgsl/patches/0009`)
+
+The tablet rebooted by itself 27 seconds after the camera was closed. The log showed a GPU hang of the HyperOS launcher and then a page fault in `adreno_ib_find_objs()`, inside the snapshot that KGSL takes for each hang. The parser did not count the packet header, so its counter could go below zero and the read went on past the end of the buffer. The hang alone does not need a reboot. The patch fixes the count; it is not proven on the tablet yet, and the cause of the hang is open.
 
 ### ⬜ Open
 
-- Video, sleep, SELinux, and a boot with the library inside the vendor.
+- Sleep, and SELinux (the camera service is still permissive).
+- Why the GPU hung in the launcher.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
 - The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
 
