@@ -231,11 +231,15 @@ After a normal boot, SELinux enforcing and no overlay, both cameras take normal 
 
 ### 🟨 12.8 Panic in the KGSL snapshot (`kgsl/patches/0009`)
 
-The tablet rebooted by itself 27 seconds after the camera was closed. The log showed a GPU hang of the HyperOS launcher and then a page fault in `adreno_ib_find_objs()`, inside the snapshot that KGSL takes for each hang. The parser did not count the packet header, so its counter could go below zero and the read went on past the end of the buffer. The hang alone does not need a reboot. The patch fixes the count; it is not proven on the tablet yet, and the cause of the hang is open.
+The tablet rebooted by itself 27 seconds after the camera was closed. The log showed a GPU hang of the HyperOS launcher and then a page fault in `adreno_ib_find_objs()`, inside the snapshot that KGSL takes for each hang. The parser did not count the packet header, so its counter could go below zero and the read went on past the end of the buffer. The hang alone does not need a reboot. The patch fixes the count. The tablet runs with it (CI run 224) and has had no other hang, so the recovery from one is not proven yet, and the cause of the first one is open.
+
+### 🟩 12.9 Sleep
+
+10h08 off the cable with CamX: 0.22% per hour, 99.3% of the time suspended, no reboot, and no wakeup from the camera. It is the same drain as before CamX.
 
 ### ⬜ Open
 
-- Sleep, and SELinux (the camera service is still permissive).
+- SELinux: the camera service is still permissive.
 - Why the GPU hung in the launcher.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
 - The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
