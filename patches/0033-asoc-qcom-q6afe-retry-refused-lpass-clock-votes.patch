@@ -1,0 +1,105 @@
+From 8ce2cd26054cb82bb789e3083bdebfca0d387818 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sun, 27 Dec 2026 03:44:42 +0000
+Subject: [PATCH] ASoC: qcom: q6afe: retry refused LPASS clock votes
+
+The ADSP refuses LPASS core votes (error 0x16) for a short time after the AFE
+service comes up. The driver ignored that reply and waited 1 s for nothing,
+then failed the probe of whoever voted first. When that was va_macro the
+sound card stayed missing for the whole boot.
+
+Handle the reply, retry for about 2 s, and let va_macro defer if the vote
+still fails, as patch 0023 does for the pin controller.
+---
+ sound/soc/codecs/lpass-va-macro.c |  5 +++++
+ sound/soc/qcom/qdsp6/q6afe.c      | 35 ++++++++++++++++++++++++++++---
+ 2 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+index 8d28e3721..96f6b0b93 100644
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -1662,6 +1662,11 @@ static int va_macro_probe(struct platform_device *pdev)
+ err:
+ 	lpass_macro_pds_exit(va->pds);
+ 
++	/* gta4lwifi: the clocks are votes sent to the ADSP, which may be late */
++	if (ret == -ETIMEDOUT)
++		return dev_err_probe(dev, -EPROBE_DEFER,
++				     "LPASS clock vote timed out, retrying\n");
++
+ 	return ret;
+ }
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index ef7557be5..ae860e231 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -360,6 +360,8 @@
+ #define AFE_API_VERSION_CODEC_DMA_CONFIG	1
+ 
+ #define TIMEOUT_MS 1000
++#define HW_VOTE_RETRIES 40
++#define HW_VOTE_RETRY_MS 50
+ #define AFE_CMD_RESP_AVAIL	0
+ #define AFE_CMD_RESP_NONE	1
+ #define AFE_CLK_TOKEN		1024
+@@ -900,6 +902,18 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 				wake_up(&afe->wait);
+ 			}
+ 			break;
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
++			/*
++			 * gta4lwifi: a refused vote is answered here, not with
++			 * the vote response. Do not let the caller time out.
++			 */
++			if (res->status) {
++				afe->result.status = res->status;
++				afe->result.opcode =
++					AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
++				wake_up(&afe->wait);
++			}
++			break;
+ 		default:
+ 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
+ 			break;
+@@ -1697,6 +1711,7 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
+ 	int ret = 0;
+ 	int pkt_size;
+ 	void *p;
++	int i;
+ 
+ 	pkt_size = APR_HDR_SIZE + sizeof(*vote_cfg);
+ 	p = kzalloc(pkt_size, GFP_KERNEL);
+@@ -1718,11 +1733,25 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
+ 	strscpy(vote_cfg->client_name, client_name,
+ 			sizeof(vote_cfg->client_name));
+ 
+-	ret = afe_apr_send_pkt(afe, pkt, NULL,
+-			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
++	/*
++	 * gta4lwifi: the ADSP refuses votes for a short time after the AFE
++	 * service comes up. The first LPASS driver to probe would fail for good
++	 * and leave the tablet without sound, so ask again for a while.
++	 */
++	for (i = 0; i < HW_VOTE_RETRIES; i++) {
++		ret = afe_apr_send_pkt(afe, pkt, NULL,
++				       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
++		if (ret != -EINVAL)
++			break;
++		msleep(HW_VOTE_RETRY_MS);
++	}
++	if (ret == -EINVAL)
++		ret = -ETIMEDOUT;
+ 	if (ret)
+ 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
+-
++	else if (i)
++		dev_info(afe->dev, "vote (%d) accepted after %d retries\n",
++			 hw_block_id, i);
+ 
+ 	kfree(pkt);
+ 	return ret;
+-- 
+2.43.0
+
