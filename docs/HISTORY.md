@@ -1,6 +1,8 @@
 # Bring-up history
 
-**Status:** 🟩 Phase 1 · 🟩 Phase 2 (USB shell, Android init + `/data` + APEX + Zygote, **adb**) · 🟩 Phase 3 (MSM DRM display, NT36523 panel, DCS backlight, Adreno 610, DMA-BUF heaps, **LineageOS 24 / Android 17 UI rendered on screen** via Mesa3D 26.2.3 Freedreno + `drm_hwcomposer` HWC3 + `minigbm_msm`) · 🟩 Phase 4 (Novatek NT36523 SPI touchscreen, Volume+ / Volume- / Power, smooth linear DCS backlight, `6.12.97-android16-4k-abT500XXS8CXG3-jersi`, multi-reboot stability) · 🟩 Phase 5 (`6.12-phase5-wifi-bt`: 🟩 5B Bluetooth DONE (own AIDL HAL `bt-hal-612`, real MAC, headset paired & connected); **Wi-Fi 2.4/5 GHz 11ac auto-connecting on every boot**; PR #6) · 🟩 Phase 6 (`6.12-phase6-battery`: PMI632 charger + fuel gauge, RTC, USB-C + OTG, battery temperature, SoC thermal; PR #7 `c6fe3d1`) · ⬜ Phases 7–9
+**Status (2026-12-27):** 🟩 Phases 1 to 10 · 🟨 Phase 11 (KGSL) · 🟨 HyperOS 4 on this kernel, see [HYPEROS4.md](HYPEROS4.md)
+
+**Sleep figures:** every drain in % per hour or mA measured in suspend before 2026-12-27 is not valid, because the driver assumed 15 mA in suspend. See [the correction](HYPEROS4.md#correction-sleep-figures-before-2026-12-27).
 
 Test log of the 6.12 port on the SM-T500, newest last. Each entry: what was
 flashed, what happened, the evidence (from `/proc/last_kmsg` ABL/XBL blocks,
@@ -118,7 +120,7 @@ Phase 5 merged in PR #6 (`29e3085`).
 | 40 (`48934171783`) | ✅ **SoC thermal protection** | Commit `8bf604c`. `CONFIG_QCOM_TSENS` was off: no CPU/GPU temperature, no throttling. Now 16 TSENS zones; `#cooling-cells` on the CPUs and cooling maps for the 7 CPU zones (cluster throttling at 90/95 °C via cpufreq-hw, step_wise), GPU zone throttles the GPU (devfreq), critical shutdown at 110 °C. Boot `p6th_v1` (SHA-256 `750d73a4…51b1`): battery 26.2 °C (NTC 0.47 V) at 26–27 °C room, CPU 44–46 °C, GPU 42 °C, no throttling at idle. | — |
 | 6D (no kernel build) | ✅ **Health HAL reads the supplies with proper SELinux labels** | 2 `genfscon` in `vendor_sepolicy.cil` (`battery` → `vendor_sysfs_battery_supply`, `pmi632-usb` → `vendor_sysfs_usb_supply`); `/odm/etc/selinux/precompiled_sepolicy` rebuilt with the tablet's own `secilc` (command verified to reproduce the original byte for byte). Both files edited in place through temporary dm rw mappings. 0 `hal_health` denials. Leftover: `system_suspend` reading `pmi632-usb/wakeupN/name`. | Label the psy wakeup nodes when going enforcing. |
 
-## 🟨 Phase 7: audio (IN PROGRESS, branch `6.12-phase7-audio`)
+## 🟩 Phase 7: audio (DONE 2026-12-13, branch `6.12-phase7-audio`, merged in PR #8 `79cf61f`)
 
 | Build (run) | Result | Evidence | Next |
 |------:|--------|----------|------|
@@ -127,7 +129,7 @@ Phase 5 merged in PR #6 (`29e3085`).
 | 7D (`49046564751`) | ✅ **Android audio on the speakers** | Own legacy primary HAL `tools/audio_hal/audio_hw_612.c` (API 2.0, tinyalsa linked in with hidden visibility, ARMv7 because the vendor `android.hardware.audio.service` HIDL 6.0 is 32-bit). MultiMedia1 = primary, MultiMedia2 = fast, routed to PRI_MI2S_RX only while open; Android does the volume. Tested first through a temporary bind mount, then written in place over `/vendor/lib/hw/audio.primary.bengal.so` (same inode). Music in Twelve and YouTube in Jelly heard, `listAudioPorts failed` loop gone, survives reboot. Inputs returned silence until 7C. | 7C headset/mics |
 | 7C (`49062951495`, `p7c_v3`) | ✅ **Microphones record** | Patches 0008 (mainline `lpasscc-sm6115` SoundWire reset controller), 0009 (`qcom,sm6115-lpass-rx-macro`), 0010 (rx/tx/va macros, lpass_audiocc, swr0 TX/VA at 0xa740000 and swr1 RX at 0xa610000, based on Alexey Klimov's QRB4210-RB2 series). Tablet DT: WCD9370 (`qcom,wcd9370-codec`, reset gpio92, L9/L14, micbias 2.4 V) on both buses, headphone and mic DAI links. Two fixes after the first flash: the sm6115 TX macro uses `TX SWR_INPUTn` widgets (the card did not register), and the stock `tx_swr_ch_map` puts ADC2/3 on master port 2 (`qcom,tx-port-mapping = <1 2 3 3>`; with `<1 1 2 3>` the capture was hiss). HAL v3 (`57c2b50`) records from the main mic AMIC3 with the stock ADC gain and +12 dB on the decimators, routes to RX_CODEC_DMA_RX_0 when a wired headset is the device. Voice recording confirmed normal by Joao. Wired headset not physically tested (no 3.5 mm headset at hand). | Install HAL v3 in place |
 
-## 🟨 Phase 8: cameras, sensors, extras (IN PROGRESS, branch `6.12-phase8-sensors`)
+## 🟩 Phase 8: sensors, suspend (DONE 2026-12-13, branch `6.12-phase8-sensors`, merged in PR #9 `f9ebdd8`)
 
 | Build (run) | Result | Evidence | Next |
 |------:|--------|----------|------|
@@ -165,7 +167,7 @@ Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than
 | 11.1 driver (`75831c1`, `e3139d9`..`194a3bc`) | 🟩 **KGSL builds and runs on 6.12** | [qualcomm-linux/kgsl](https://github.com/qualcomm-linux/kgsl) `9ae3998` + `kgsl/patches`; patch `0028` adds the SMMU aperture SCM call, `0029` lets drm/msm drive only the display. BTF on (pahole 1.30). |
 | 11.2 old userspace (`d610924`) | 🟩 **Android UI on the Adreno driver** | It stopped at the boot logo: the 4.19 `libgsl` passes the size of the list as the size of each item and the driver answered `EFAULT`. `kgsl/patches/0007` accepts it. |
 | 11.3 UBWC (`be8e5f7`, `a3b9e5e`, run 217, boot v3) | 🟩 **compression on, image right** | Narrow layers (left column of Settings, navigation bar) were scrambled: the A610 needs `highest_bank_bit` 13, as drm/msm has, not the 14 of the 4.19 device tree. `drm_hwcomposer` patches `0004`/`0005` recognize the Qualcomm UBWC buffers. |
-| 11.4 sleep | 🟩 **same as Mesa** | 6h19 without cable: 0.22 %/h, 99.1 % suspended. |
+| 11.4 sleep | 🟩 **same as Mesa** | 6h19 without cable, 99.1 % suspended. The 0.22 %/h noted then is not valid (see the note at the top). |
 | 11.5 Bluetooth on HyperOS (vendor v3, no kernel change) | 🟩 **turns on by itself after a reboot** | Two causes, both in the vendor: it declares `btconfigstore@2.0` that nothing serves (`ro.vendor.bluetooth.btconfigstore=false`), and the kernel could not read `crbtfw21.tlv` (`bt_firmware` mounted with uid 1002; now uid 0 plus a sepolicy rule). |
 | 11.6 GPU clock | 🟩 **defaults kept** | Polling at 16 ms and waking up at 950 MHz gave no gain. |
 | 11.8 camera with KGSL (`1d9bc04`, libcamera run 45) | 🟩 **both cameras work** (tested in memory; in vendor v4, flashed 2026-12-25) | Three faults. (1) The HAL only knew the minigbm buffer layout; the Qualcomm gralloc has it elsewhere and pads more (1600x1200 preview: 2048 bytes per line, 1536 lines), so the picture is written in the wrong place. `libcamera/patches/0031` reads it from the handle and drops the guessing of strides. (2) After a flush the camera starts again without `configure()`, but `stop()` had freed the scratch frame: null pointer in `debayer10P_GRGR_BGR888` (tombstone, any vendor). `0032` brings it back in `start()`. (3) With patch `0030` the app closed on opening the camera: 2592x1936 was taken as a size the ISP can make, and `configureStreams` failed. `0033` maps it to the native size. Checked with Aperture: preview and one photo per camera, switching, closing and reopening; no crash. Photos come out at the native 2584x1944 and 3256x2448. Rear focus on a still tablet and video not checked yet. |
