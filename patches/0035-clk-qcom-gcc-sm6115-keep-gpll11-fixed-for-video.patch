@@ -1,0 +1,31 @@
+From: jessijs <victorjsnogueira23@gmail.com>
+Subject: [PATCH] clk: qcom: gcc-sm6115: keep GPLL11 at 600 MHz for the video core
+
+gcc_video_venus_clk_src carries CLK_SET_RATE_PARENT, so a change of the video
+clock also reprograms GPLL11 while it runs. The camss RCGs hung the CPU that
+way (patch 0015). Keep the PLL at the 600 MHz it is configured to, which gives
+133, 240 and 300 MHz, and drop 384 MHz, which needs another PLL rate. 300 MHz
+is enough for 1080p30, the most the vendor announces.
+
+Not tested on the tablet yet.
+---
+diff --git a/drivers/clk/qcom/gcc-sm6115.c b/drivers/clk/qcom/gcc-sm6115.c
+index 2a2899987..dee26c5f9 100644
+--- a/drivers/clk/qcom/gcc-sm6115.c
++++ b/drivers/clk/qcom/gcc-sm6115.c
+@@ -1469,7 +1469,6 @@ static const struct freq_tbl ftbl_gcc_video_venus_clk_src[] = {
+ 	F(133333333, P_GPLL11_OUT_MAIN, 4.5, 0, 0),
+ 	F(240000000, P_GPLL11_OUT_MAIN, 2.5, 0, 0),
+ 	F(300000000, P_GPLL11_OUT_MAIN, 2, 0, 0),
+-	F(384000000, P_GPLL11_OUT_MAIN, 2, 0, 0),
+ 	{ }
+ };
+ 
+@@ -1483,7 +1482,6 @@ static struct clk_rcg2 gcc_video_venus_clk_src = {
+ 		.name = "gcc_video_venus_clk_src",
+ 		.parent_data = gcc_parents_13,
+ 		.num_parents = ARRAY_SIZE(gcc_parents_13),
+-		.flags = CLK_SET_RATE_PARENT,
+ 		.ops = &clk_rcg2_shared_ops,
+ 	},
+ };

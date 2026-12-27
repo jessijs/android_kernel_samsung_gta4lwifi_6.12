@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# gta4lwifi: Kconfig for the msm_vidc driver that scripts/add_video.sh fetches
+config MSM_VIDC_BENGAL
+	bool "Qualcomm msm_vidc video driver for the OMX codecs of the vendor"
+	depends on ARCH_QCOM && ARM_SMMU && VIDEO_DEV && INTERCONNECT
+	depends on QCOM_SMEM && DMABUF_HEAPS_SYSTEM
+	select VIDEOBUF2_CORE
+	select VIDEOBUF2_V4L2
+	select QCOM_MDT_LOADER
+	select QCOM_SCM
+	select PM_GENERIC_DOMAINS
+	help
+	  The video decoder and encoder driver that the vendor's libOmxVdec and
+	  libOmxVenc talk to (/dev/video32 and /dev/video33). It does nothing
+	  unless the device tree has a "qcom,msm-vidc" node. Not for use with
+	  the mainline venus driver, which drives the same hardware.

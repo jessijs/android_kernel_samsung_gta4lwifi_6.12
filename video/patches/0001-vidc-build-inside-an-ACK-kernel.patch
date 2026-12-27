@@ -1,0 +1,133 @@
+From: jessijs <victorjsnogueira23@gmail.com>
+Subject: [PATCH] vidc: build inside an ACK kernel
+
+Build the driver into the kernel instead of as a module, and stand in for
+the Qualcomm headers that ACK does not have. The SM6115 has no CX ipeak
+limiter, and the tablet only has LPDDR4X.
+---
+diff --git a/Kbuild b/Kbuild
+index a79f4c90e..4151c84c6 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -1,12 +1,12 @@
+ # The lahaina msm_vidc from video-kernel.lahaina.lnx.1.0 (5.4), the V4L2
+-# ABI the HyperOS vendor's Codec2 components use; the 6.12 video drivers
+-# speak a different one.
++# ABI of the vendor's codecs; the 6.12 video drivers speak a different one.
++# gta4lwifi: used for the SM6115 ("bengal", AR50 Lite core).
+ VIDC := msm/vidc
+ ccflags-y += -I$(src)/$(VIDC) -I$(src)/include -I$(src)/include/uapi \
+ 	-I$(srctree)/drivers/devfreq -include $(src)/config/konavidconf.h \
+ 	-Wno-format -Wno-array-bounds
+ 
+-obj-m += msm-vidc.o
++obj-$(CONFIG_MSM_VIDC_BENGAL) += msm-vidc.o
+ msm-vidc-y := $(VIDC)/msm_v4l2_vidc.o $(VIDC)/msm_vidc_platform.o \
+ 	$(VIDC)/msm_vidc_common.o $(VIDC)/msm_vidc.o $(VIDC)/msm_vdec.o \
+ 	$(VIDC)/msm_venc.o $(VIDC)/msm_smem.o $(VIDC)/msm_vidc_debug.o \
+diff --git a/include/linux/qcom_dma_heap.h b/include/linux/qcom_dma_heap.h
+new file mode 100644
+index 000000000..325fe2b74
+--- /dev/null
++++ b/include/linux/qcom_dma_heap.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* gta4lwifi: the buffer flags msm_vidc knows; ACK has no qcom heaps */
++#ifndef _VIDC_QCOM_DMA_HEAP_H
++#define _VIDC_QCOM_DMA_HEAP_H
++
++#include <linux/bits.h>
++
++#define QCOM_DMA_HEAP_FLAG_CACHED	BIT(0)
++#define QCOM_DMA_HEAP_FLAG_CP_PIXEL	BIT(18)
++#define QCOM_DMA_HEAP_FLAG_CP_NON_PIXEL	BIT(19)
++#define QCOM_DMA_HEAP_FLAG_SECURE	BIT(31)
++
++#endif
+diff --git a/include/soc/qcom/cx_ipeak.h b/include/soc/qcom/cx_ipeak.h
+new file mode 100644
+index 000000000..e87b7208e
+--- /dev/null
++++ b/include/soc/qcom/cx_ipeak.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* gta4lwifi: no CX ipeak limiter on SM6115 (the 4.19 DT has none either) */
++#ifndef _VIDC_CX_IPEAK_H
++#define _VIDC_CX_IPEAK_H
++
++struct cx_ipeak_client;
++struct device_node;
++
++static inline struct cx_ipeak_client *cx_ipeak_register(struct device_node *np,
++							const char *name)
++{
++	return NULL;
++}
++
++static inline void cx_ipeak_unregister(struct cx_ipeak_client *client) { }
++
++static inline int cx_ipeak_update(struct cx_ipeak_client *client, bool vote)
++{
++	return 0;
++}
++
++#endif
+diff --git a/msm/vidc/msm_vidc_platform.c b/msm/vidc/msm_vidc_platform.c
+index 9b1af0508..4a7504384 100755
+--- a/msm/vidc/msm_vidc_platform.c
++++ b/msm/vidc/msm_vidc_platform.c
+@@ -6,6 +6,7 @@
+ #include <linux/module.h>
+ #include <linux/of_platform.h>
+ #include <linux/io.h>
++#include "vidc_612.h"
+ #include "msm_vidc_internal.h"
+ #include "msm_vidc_debug.h"
+ 
+@@ -2454,10 +2455,7 @@ static inline void msm_vidc_ddr_ubwc_config(
+ {
+ 	uint32_t ddr_type = DDR_TYPE_LPDDR5;
+ 
+-	ddr_type = of_fdt_get_ddrtype();
+-	if (ddr_type == -ENOENT) {
+-		d_vpr_e("Failed to get ddr type, use LPDDR5\n");
+-	}
++	ddr_type = vidc_ddr_type();
+ 
+ 	if (driver_data->ubwc_config &&
+ 		(ddr_type == DDR_TYPE_LPDDR4 ||
+diff --git a/msm/vidc/vidc_612.h b/msm/vidc/vidc_612.h
+index fb097d57a..5a38e7ebf 100644
+--- a/msm/vidc/vidc_612.h
++++ b/msm/vidc/vidc_612.h
+@@ -11,28 +11,13 @@
+ #include <linux/device.h>
+ #include <linux/dma-buf.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+-#include <soc/qcom/of_common.h>
+ 
+-/* LPDDR4X (7) when the device tree doesn't say */
++/* gta4lwifi: always LPDDR4X (7) */
+ static inline int vidc_ddr_type(void)
+ {
+-	int type = of_fdt_get_ddrtype();
+-
+-	return type > 0 ? type : 0x7;
++	return 0x7;
+ }
+ 
+-/*
+- * DMA_ATTR_DELAYED_UNMAP keeps one IOVA per buffer for the buffer's life,
+- * as 5.4's lazy mapping did. The driver relies on it: venus names reference
+- * frames by device address, and the release-buffer-reference handling finds
+- * the buffer by that address. Without it every queue maps the buffer at a
+- * new address, references are never released and playback starves.
+- */
+-#include <linux/qcom-dma-mapping.h>
+-#ifndef DMA_ATTR_IOMMU_USE_UPSTREAM_HINT
+-#define DMA_ATTR_IOMMU_USE_UPSTREAM_HINT 0
+-#endif
+-
+ /* the venus PAS id */
+ #define VIDC_PAS_ID	9
+ 

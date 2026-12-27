@@ -25,6 +25,8 @@ env:
   KGSL_REF: 9ae39989ab1fe8e2bbcbd5245a0dc1e353e72473
   # qualcomm-linux/camera-driver (off unless the -camx device tree is used)
   CAMERA_REF: 6634d6a3c2a0aba9ea6b5e77a95f908791a08524
+  # eversonsouzz/Aurora-Kernel, techpack/video (msm_vidc; -camx device tree only)
+  VIDEO_REF: 7a0c7bd9b19e068b44a2ccce9888b18251e895a3
   PAHOLE_REF: v1.30
   ARCH: arm64
   LLVM: "1"
@@ -98,7 +100,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**') }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**', 'overlay/video/**') }}
           restore-keys: |
             ccache-gta4lwifi-${{ env.ACK_SHA }}-
             ccache-gta4lwifi-
@@ -111,6 +113,9 @@ jobs:
 
       - name: Add camera-driver (${{ env.CAMERA_REF }})
         run: overlay/scripts/add_camera.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay" "$CAMERA_REF"
+
+      - name: Add msm_vidc (${{ env.VIDEO_REF }})
+        run: overlay/scripts/add_video.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay" "$VIDEO_REF"
 
       - name: Add KernelSU-Next (${{ env.KSUN_REF }})
         run: |
@@ -155,7 +160,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**') }}-${{ github.run_id }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**', 'overlay/video/**') }}-${{ github.run_id }}
 
       - name: Build static busybox (k612 USB shell)
         env:
@@ -197,6 +202,8 @@ jobs:
           if fdtget -l /tmp/merged.dtb /soc | grep -x qcom,camera; then exit 1; fi
           fdtget /tmp/merged-camx.dtb /soc/qcom,camera compatible | grep -qx qcom,camera_shikra
           if fdtget -l /tmp/merged-camx.dtb /soc | grep -E '^(camss|cci)@'; then exit 1; fi
+          # the vendor's video driver goes with the CamX device tree
+          fdtget /tmp/merged-camx.dtb /soc/qcom,vidc@5a00000 compatible | grep -q qcom,bengal-vidc
           # the T500 ABL (old libufdt) needs target=<&label>, not target-path
           fdtget dist/gta4lwifi-overlay.dtbo /__fixups__ soc
           fdtget /tmp/merged.dtb /soc samsung,k612-phase

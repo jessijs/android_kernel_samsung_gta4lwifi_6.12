@@ -1,0 +1,500 @@
+From: jessijs <victorjsnogueira23@gmail.com>
+Subject: [PATCH] vidc: keep the mapping of a buffer until the session ends
+
+The driver needs a buffer to have the same device address each time it is
+queued. DMA_ATTR_DELAYED_UNMAP did that in the msm kernels and ACK does not
+have it, so keep the mappings of a session in a list.
+
+The system heap of ACK has no partial cache maintenance, and
+dma_buf_begin/end_cpu_access_partial() return success without doing any: the
+core would read a stale bitstream. Do the range on our own mapping.
+---
+diff --git a/msm/vidc/msm_smem.c b/msm/vidc/msm_smem.c
+index 6eb706dce..830107242 100755
+--- a/msm/vidc/msm_smem.c
++++ b/msm/vidc/msm_smem.c
+@@ -59,23 +59,15 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
+ 			goto mem_buf_attach_failed;
+ 		}
+ 
+-		/*
+-		 * Get the scatterlist for the given attachment
+-		 * Mapping of sg is taken care by map attachment
+-		 */
+-		attach->dma_map_attrs = DMA_ATTR_DELAYED_UNMAP;
+ 		/*
+ 		 * We do not need dma_map function to perform cache operations
+ 		 * on the whole buffer size and hence pass skip sync flag.
+ 		 * We do the required cache operations separately for the
+ 		 * required buffer size
+ 		 */
+-		attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+-		if (res->sys_cache_present)
+-			attach->dma_map_attrs |=
+-				DMA_ATTR_IOMMU_USE_UPSTREAM_HINT;
++		attach->dma_map_attrs = DMA_ATTR_SKIP_CPU_SYNC;
+ 
+-		table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
++		table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+ 		if (IS_ERR_OR_NULL(table)) {
+ 			rc = PTR_ERR(table) ? PTR_ERR(table) : -ENOMEM;
+ 			s_vpr_e(sid, "Failed to map table\n");
+@@ -95,6 +87,15 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
+ 			goto mem_map_sg_failed;
+ 		}
+ 
++		/* the core only takes one range, inside the bank's pool */
++		if (*buffer_size < dbuf->size ||
++		    *iova < cb->addr_range.start) {
++			s_vpr_e(sid, "bad mapping: %pad, %lu of %zu bytes\n",
++				iova, *buffer_size, dbuf->size);
++			rc = -ENOMEM;
++			goto mem_map_sg_failed;
++		}
++
+ 		mapping_info->dev = cb->dev;
+ 		mapping_info->domain = cb->domain;
+ 		mapping_info->table = table;
+@@ -110,7 +111,7 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, unsigned long align,
+ 
+ 	return 0;
+ mem_map_sg_failed:
+-	dma_buf_unmap_attachment(attach, table, DMA_BIDIRECTIONAL);
++	dma_buf_unmap_attachment_unlocked(attach, table, DMA_BIDIRECTIONAL);
+ mem_map_table_failed:
+ 	dma_buf_detach(dbuf, attach);
+ mem_buf_size_mismatch:
+@@ -145,7 +146,7 @@ static int msm_dma_put_device_address(u32 flags,
+ 	buffer_size = table->sgl->dma_length;
+ 	trace_msm_smem_buffer_iommu_op_start("UNMAP", 0, 0,
+ 			0, iova, buffer_size);
+-	dma_buf_unmap_attachment(mapping_info->attach,
++	dma_buf_unmap_attachment_unlocked(mapping_info->attach,
+ 		mapping_info->table, DMA_BIDIRECTIONAL);
+ 	dma_buf_detach(mapping_info->buf, mapping_info->attach);
+ 	trace_msm_smem_buffer_iommu_op_end("UNMAP", 0, 0, 0, 0, 0);
+@@ -160,6 +161,145 @@ static int msm_dma_put_device_address(u32 flags,
+ 	return rc;
+ }
+ 
++/*
++ * gta4lwifi: the driver relies on a buffer keeping its device address for as
++ * long as the client has it. Venus names reference frames by address, and
++ * the release-buffer-reference handling looks the buffer up by that address.
++ * The msm kernels did that in the DMA layer (DMA_ATTR_DELAYED_UNMAP), which
++ * ACK does not have, so keep the mappings of a session in a list instead. An
++ * unused one goes when nobody else has the buffer any more, when the list is
++ * full, or when the session ends.
++ */
++#define MAX_MAPPINGS	64
++
++struct msm_smem_mapping {
++	struct list_head list;
++	struct dma_mapping_info info;
++	dma_addr_t iova;
++	unsigned long size;
++	u32 users;
++};
++
++static void msm_smem_free_mapping(struct msm_vidc_inst *inst,
++	struct msm_smem_mapping *map)
++{
++	struct dma_buf *dbuf = map->info.buf;
++
++	list_del(&map->list);
++	msm_dma_put_device_address(0, &map->info, 0, inst->sid);
++	dma_buf_put(dbuf);
++	kfree(map);
++}
++
++/* Drop what the client gave back; the oldest entries come first */
++static void msm_smem_trim_mappings(struct msm_vidc_inst *inst)
++{
++	struct msm_smem_mapping *map, *next;
++	u32 count = 0;
++
++	list_for_each_entry_safe(map, next, &inst->mappings.list, list) {
++		if (!map->users && file_count(map->info.buf->file) == 1)
++			msm_smem_free_mapping(inst, map);
++		else
++			count++;
++	}
++	list_for_each_entry_safe(map, next, &inst->mappings.list, list) {
++		if (count < MAX_MAPPINGS)
++			break;
++		if (map->users)
++			continue;
++		msm_smem_free_mapping(inst, map);
++		count--;
++	}
++}
++
++static struct msm_smem_mapping *msm_smem_find_mapping(
++	struct msm_vidc_inst *inst, struct dma_buf *dbuf)
++{
++	struct msm_smem_mapping *map;
++
++	list_for_each_entry(map, &inst->mappings.list, list)
++		if (map->info.buf == dbuf)
++			return map;
++
++	return NULL;
++}
++
++static int msm_smem_get_mapping(struct msm_vidc_inst *inst,
++	struct msm_smem *smem, struct dma_buf *dbuf, dma_addr_t *iova)
++{
++	struct msm_smem_mapping *map;
++	int rc = 0;
++
++	mutex_lock(&inst->mappings.lock);
++	map = msm_smem_find_mapping(inst, dbuf);
++	if (!map) {
++		msm_smem_trim_mappings(inst);
++
++		map = kzalloc(sizeof(*map), GFP_KERNEL);
++		if (!map) {
++			rc = -ENOMEM;
++			goto unlock;
++		}
++		map->size = smem->size;
++		rc = msm_dma_get_device_address(dbuf, SZ_4K, &map->iova,
++				&map->size, smem->flags, smem->buffer_type,
++				inst->session_type, &inst->core->resources,
++				&map->info, inst->sid);
++		if (rc) {
++			kfree(map);
++			goto unlock;
++		}
++		get_dma_buf(dbuf);
++		INIT_LIST_HEAD(&map->list);
++	} else if (dbuf->size < smem->size) {
++		s_vpr_e(inst->sid, "Size mismatch: %zu, expected %u\n",
++			dbuf->size, smem->size);
++		rc = -EINVAL;
++		goto unlock;
++	}
++
++	list_move_tail(&map->list, &inst->mappings.list);
++	map->users++;
++	smem->mapping_info = map->info;
++	*iova = map->iova;
++unlock:
++	mutex_unlock(&inst->mappings.lock);
++	return rc;
++}
++
++static int msm_smem_put_mapping(struct msm_vidc_inst *inst,
++	struct msm_smem *smem)
++{
++	struct msm_smem_mapping *map;
++	int rc = 0;
++
++	mutex_lock(&inst->mappings.lock);
++	map = msm_smem_find_mapping(inst, smem->dma_buf);
++	if (map && map->users)
++		map->users--;
++	else
++		rc = -EINVAL;
++	mutex_unlock(&inst->mappings.lock);
++	memset(&smem->mapping_info, 0, sizeof(smem->mapping_info));
++
++	return rc;
++}
++
++void msm_smem_release_mappings(struct msm_vidc_inst *inst)
++{
++	struct msm_smem_mapping *map, *next;
++
++	mutex_lock(&inst->mappings.lock);
++	list_for_each_entry_safe(map, next, &inst->mappings.list, list) {
++		if (map->users)
++			s_vpr_e(inst->sid, "mapping %pad still in use\n",
++				&map->iova);
++		msm_smem_free_mapping(inst, map);
++	}
++	mutex_unlock(&inst->mappings.lock);
++}
++
+ /*
+  * 6.12's DMA-BUF heaps have no get_flags, so every buffer read as uncached
+  * and non-secure: the CPU cache was never cleaned before the video core
+@@ -216,8 +356,6 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
+ 
+ 	dma_addr_t iova = 0;
+ 	u32 temp = 0;
+-	unsigned long buffer_size = 0;
+-	unsigned long align = SZ_4K;
+ 	struct dma_buf *dbuf;
+ 	unsigned long heap_flags = 0;
+ 	u32 b_type = HAL_BUFFER_INPUT | HAL_BUFFER_OUTPUT | HAL_BUFFER_OUTPUT2;
+@@ -261,12 +399,8 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
+ 		rc = -EINVAL;
+ 		goto fail_map_dma_buf;
+ 	}
+-	buffer_size = smem->size;
+ 
+-	rc = msm_dma_get_device_address(dbuf, align, &iova, &buffer_size,
+-			smem->flags, smem->buffer_type,	inst->session_type,
+-			&(inst->core->resources), &smem->mapping_info,
+-			inst->sid);
++	rc = msm_smem_get_mapping(inst, smem, dbuf, &iova);
+ 	if (rc) {
+ 		s_vpr_e(inst->sid, "Failed to get device address: %d\n", rc);
+ 		goto fail_map_dma_buf;
+@@ -284,10 +418,10 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
+ 	return 0;
+ 
+ fail_iova_truncation:
+-	msm_dma_put_device_address(smem->flags, &smem->mapping_info,
+-			smem->buffer_type, inst->sid);
++	msm_smem_put_mapping(inst, smem);
+ fail_map_dma_buf:
+ 	msm_smem_put_dma_buf(dbuf, inst->sid);
++	smem->dma_buf = NULL;
+ exit:
+ 	return rc;
+ }
+@@ -314,8 +448,7 @@ int msm_smem_unmap_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
+ 	if (smem->refcount)
+ 		goto exit;
+ 
+-	rc = msm_dma_put_device_address(smem->flags, &smem->mapping_info,
+-		smem->buffer_type, inst->sid);
++	rc = msm_smem_put_mapping(inst, smem);
+ 	if (rc) {
+ 		s_vpr_e(inst->sid, "Failed to put device address: %d\n", rc);
+ 		goto exit;
+@@ -467,7 +600,7 @@ static int alloc_dma_mem(size_t size, u32 align, u32 flags,
+ 		dma_buf_begin_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+ 		struct iosys_map map;
+ 
+-		mem->kvaddr = dma_buf_vmap(dbuf, &map) ? NULL : map.vaddr;
++		mem->kvaddr = dma_buf_vmap_unlocked(dbuf, &map) ? NULL : map.vaddr;
+ 		if (!mem->kvaddr) {
+ 			s_vpr_e(sid, "Failed to map shared mem in kernel\n");
+ 			rc = -EIO;
+@@ -511,7 +644,7 @@ static int free_dma_mem(struct msm_smem *mem, u32 sid)
+ 	if (mem->kvaddr) {
+ 		struct iosys_map map = IOSYS_MAP_INIT_VADDR(mem->kvaddr);
+ 
+-		dma_buf_vunmap(dbuf, &map);
++		dma_buf_vunmap_unlocked(dbuf, &map);
+ 		mem->kvaddr = NULL;
+ 		dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
+ 	}
+@@ -561,75 +694,89 @@ int msm_smem_free(struct msm_smem *smem, u32 sid)
+ 	return rc;
+ };
+ 
+-int msm_smem_cache_operations(struct dma_buf *dbuf,
+-	enum smem_cache_ops cache_op, unsigned long offset,
+-	unsigned long size, u32 sid)
++/*
++ * gta4lwifi: ACK's system heap has no partial begin/end_cpu_access, and the
++ * calls succeed without touching the cache. Do the range on the mapping of
++ * this session, one physically contiguous piece at a time.
++ */
++static void msm_smem_sync(struct msm_smem_mapping *map, bool clean,
++	unsigned long offset, unsigned long size)
+ {
+-	int rc = 0;
++	struct sg_table *table = map->info.table;
++	struct scatterlist *sg;
++	unsigned long start = 0, end = offset + size;
++	int i;
++
++	for_each_sgtable_sg(table, sg, i) {
++		unsigned long from = max(offset, start);
++		unsigned long to = min(end, start + sg->length);
++
++		if (from < to) {
++			if (clean)
++				dma_sync_single_for_device(map->info.dev,
++					map->iova + from, to - from,
++					DMA_TO_DEVICE);
++			else
++				dma_sync_single_for_cpu(map->info.dev,
++					map->iova + from, to - from,
++					DMA_FROM_DEVICE);
++		}
++		start += sg->length;
++		if (start >= end)
++			break;
++	}
++}
++
++int msm_smem_cache_operations(struct msm_vidc_inst *inst,
++	struct msm_smem *smem, enum smem_cache_ops cache_op,
++	unsigned long offset, unsigned long size)
++{
++	struct msm_smem_mapping *map;
++	struct dma_buf *dbuf = smem->dma_buf;
+ 	unsigned long flags = 0;
++	int rc = 0;
+ 
+ 	if (!dbuf) {
+-		s_vpr_e(sid, "%s: invalid params\n", __func__);
++		s_vpr_e(inst->sid, "%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+ 
+ 	/* Return if buffer doesn't support caching */
+ 	rc = vidc_dma_buf_flags(dbuf, &flags);
+ 	if (rc) {
+-		s_vpr_e(sid, "%s: dma_buf_get_flags failed, err %d\n",
++		s_vpr_e(inst->sid, "%s: dma_buf_get_flags failed, err %d\n",
+ 			__func__, rc);
+ 		return rc;
+ 	} else if (!(flags & QCOM_DMA_HEAP_FLAG_CACHED)) {
+ 		return rc;
+ 	}
+ 
++	if (offset > dbuf->size || size > dbuf->size - offset)
++		return -EINVAL;
++
++	mutex_lock(&inst->mappings.lock);
++	map = msm_smem_find_mapping(inst, dbuf);
++	if (!map) {
++		rc = -EINVAL;
++		goto unlock;
++	}
++
+ 	switch (cache_op) {
+ 	case SMEM_CACHE_CLEAN:
+ 	case SMEM_CACHE_CLEAN_INVALIDATE:
+-		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_TO_DEVICE,
+-				offset, size);
+-		if (rc)
+-			break;
+-		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_TO_DEVICE,
+-				offset, size);
++		msm_smem_sync(map, true, offset, size);
+ 		break;
+ 	case SMEM_CACHE_INVALIDATE:
+-#if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
+-		/*
+-		 * a52sxq 6.12 port: since 6.1 arm64's arch_sync_dma_for_device()
+-		 * only CLEANS, whatever the direction; the 5.4 idiom below
+-		 * (end_cpu_access with DMA_FROM_DEVICE -> sync_for_device ->
+-		 * clean + invalidate) invalidates nothing any more, so a CPU
+-		 * reader of a dequeued buffer (decoder YUV through
+-		 * MediaCodec.getOutputImage, encoder bitstream) could see the
+-		 * cache lines of the buffer's previous use: selftest "video"
+-		 * HEVC decode, 7-9 of 90 frames with the picture of ~10 frames
+-		 * earlier, 2 of 7 suite runs on rbich7 (2026-11-19). Only
+-		 * sync_for_cpu with a direction other than DMA_TO_DEVICE
+-		 * invalidates now (same change as kgsl_sharedmem.c
+-		 * _dma_cache_op).
+-		 */
+-		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+-				offset, size);
+-		if (rc)
+-			break;
+-		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+-				offset, size);
+-#else
+-		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_TO_DEVICE,
+-				offset, size);
+-		if (rc)
+-			break;
+-		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+-				offset, size);
+-#endif
++		msm_smem_sync(map, false, offset, size);
+ 		break;
+ 	default:
+-		s_vpr_e(sid, "%s: cache (%d) operation not supported\n",
++		s_vpr_e(inst->sid, "%s: cache (%d) operation not supported\n",
+ 			__func__, cache_op);
+ 		rc = -EINVAL;
+ 		break;
+ 	}
++unlock:
++	mutex_unlock(&inst->mappings.lock);
+ 
+ 	return rc;
+ }
+diff --git a/msm/vidc/msm_vidc.c b/msm/vidc/msm_vidc.c
+index e5947f064..0c7150b18 100755
+--- a/msm/vidc/msm_vidc.c
++++ b/msm/vidc/msm_vidc.c
+@@ -1540,6 +1540,7 @@ void *msm_vidc_open(int core_id, int session_type)
+ 	INIT_MSM_VIDC_LIST(&inst->fbd_data);
+ 	INIT_MSM_VIDC_LIST(&inst->window_data);
+ 	INIT_MSM_VIDC_LIST(&inst->timestamps);
++	INIT_MSM_VIDC_LIST(&inst->mappings);
+ 
+ 	INIT_DELAYED_WORK(&inst->batch_work, msm_vidc_batch_handler);
+ 	kref_init(&inst->kref);
+@@ -1655,6 +1656,8 @@ void *msm_vidc_open(int core_id, int session_type)
+ 	DEINIT_MSM_VIDC_LIST(&inst->fbd_data);
+ 	DEINIT_MSM_VIDC_LIST(&inst->window_data);
+ 	DEINIT_MSM_VIDC_LIST(&inst->timestamps);
++	msm_smem_release_mappings(inst);
++	DEINIT_MSM_VIDC_LIST(&inst->mappings);
+ 
+ err_invalid_sid:
+ 	put_sid(inst->sid);
+@@ -1783,6 +1786,8 @@ int msm_vidc_destroy(struct msm_vidc_inst *inst)
+ 	DEINIT_MSM_VIDC_LIST(&inst->fbd_data);
+ 	DEINIT_MSM_VIDC_LIST(&inst->window_data);
+ 	DEINIT_MSM_VIDC_LIST(&inst->timestamps);
++	msm_smem_release_mappings(inst);
++	DEINIT_MSM_VIDC_LIST(&inst->mappings);
+ 
+ 	mutex_destroy(&inst->ubwc_stats_lock);
+ 	mutex_destroy(&inst->sync_lock);
+diff --git a/msm/vidc/msm_vidc_common.c b/msm/vidc/msm_vidc_common.c
+index 87eb828b1..07167e8ea 100755
+--- a/msm/vidc/msm_vidc_common.c
++++ b/msm/vidc/msm_vidc_common.c
+@@ -6880,8 +6880,8 @@ int msm_comm_qbuf_cache_operations(struct msm_vidc_inst *inst,
+ 		}
+ 
+ 		if (!skip) {
+-			rc = msm_smem_cache_operations(mbuf->smem[i].dma_buf,
+-					cache_op, offset, size, inst->sid);
++			rc = msm_smem_cache_operations(inst, &mbuf->smem[i],
++					cache_op, offset, size);
+ 			if (rc)
+ 				print_vidc_buffer(VIDC_ERR,
+ 					"qbuf cache ops failed", inst, mbuf);
+@@ -6942,8 +6942,8 @@ int msm_comm_dqbuf_cache_operations(struct msm_vidc_inst *inst,
+ 		}
+ 
+ 		if (!skip) {
+-			rc = msm_smem_cache_operations(mbuf->smem[i].dma_buf,
+-					cache_op, offset, size, inst->sid);
++			rc = msm_smem_cache_operations(inst, &mbuf->smem[i],
++					cache_op, offset, size);
+ 			if (rc)
+ 				print_vidc_buffer(VIDC_ERR,
+ 					"dqbuf cache ops failed", inst, mbuf);
+diff --git a/msm/vidc/msm_vidc_internal.h b/msm/vidc/msm_vidc_internal.h
+index 831579551..0f1e3299a 100755
+--- a/msm/vidc/msm_vidc_internal.h
++++ b/msm/vidc/msm_vidc_internal.h
+@@ -546,6 +546,8 @@ struct msm_vidc_inst {
+ 	struct msm_vidc_list window_data;
+ 	struct msm_vidc_list client_data;
+ 	struct msm_vidc_list timestamps;
++	/* DMA mappings kept until the session ends (msm_smem.c) */
++	struct msm_vidc_list mappings;
+ 	struct buffer_requirements buff_req;
+ 	struct vidc_frame_data superframe_data[VIDC_SUPERFRAME_MAX];
+ 	struct v4l2_ctrl_handler ctrl_handler;
+@@ -661,9 +663,10 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem);
+ int msm_smem_unmap_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem);
+ struct dma_buf *msm_smem_get_dma_buf(int fd, u32 sid);
+ void msm_smem_put_dma_buf(void *dma_buf, u32 sid);
+-int msm_smem_cache_operations(struct dma_buf *dbuf,
+-	enum smem_cache_ops cache_op, unsigned long offset,
+-	unsigned long size, u32 sid);
++void msm_smem_release_mappings(struct msm_vidc_inst *inst);
++int msm_smem_cache_operations(struct msm_vidc_inst *inst,
++	struct msm_smem *smem, enum smem_cache_ops cache_op,
++	unsigned long offset, unsigned long size);
+ int msm_smem_memory_prefetch(struct msm_vidc_inst *inst);
+ int msm_smem_memory_drain(struct msm_vidc_inst *inst);
+ void msm_vidc_fw_unload_handler(struct work_struct *work);

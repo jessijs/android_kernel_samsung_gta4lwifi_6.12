@@ -280,6 +280,9 @@ CONFIG_VIDEO_HI556=y
 # scripts/add_camera.sh). It does nothing unless the device tree has the
 # qcom,camera node, which only sm6115-samsung-gta4lwifi-camx.dtb does
 CONFIG_QCOM_SPECTRA_CAMERA=y
+# Hardware video decoding and encoding for the vendor's OMX codecs (video/,
+# added by scripts/add_video.sh); same device tree switch as the camera
+CONFIG_MSM_VIDC_BENGAL=y
 # Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not
 # overwritten in the first 30 s of boot
 CONFIG_LOG_BUF_SHIFT=21

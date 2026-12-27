@@ -15,6 +15,7 @@ dts/qcom/                       device tree for gta4lwifi (on top of upstream sm
 patches/                        patches applied to ACK (NT36523 LCE Panda panel + linear backlight + SPI touchscreen, PMI632 charger/fuel gauge, ADC5 battery thermistor channels)
 kgsl/                           Kconfig and patches for the Qualcomm KGSL driver (fetched by CI, off by default)
 camera/                         Kconfig and patches for the Qualcomm Spectra camera driver (fetched by CI, used only with the -camx device tree)
+video/                          Kconfig and patches for the Qualcomm msm_vidc video driver (fetched by CI, used only with the -camx device tree; not tested on the tablet yet)
 probe-init/init.c               tiny static /init used by the phase-1 boot image
 scripts/apply_overlay.sh        copies the overlay into an ACK checkout
 scripts/pack.py                 builds boot.img (header v2, stock layout) and dtbo.img

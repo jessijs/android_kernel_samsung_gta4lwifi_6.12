@@ -1,0 +1,496 @@
+From: jessijs <victorjsnogueira23@gmail.com>
+Subject: [PATCH] vidc: SM6115 power domains, CX votes and address range
+
+The msm kernels model a GDSC as a regulator; mainline has power domains, and
+the driver has to vote for the CX level that each core clock needs (levels
+from the bengal clock driver). The GDSCs stay under software control: the
+driver switches the core off after 1.5 s without work.
+
+Keep the buffers below the end of the context bank's address pool with the
+DMA mask, and tell TrustZone the secure non-pixel range even though the
+device tree has no secure context banks.
+---
+diff --git a/msm/vidc/hfi_common.c b/msm/vidc/hfi_common.c
+index 7d0a4a78d..d295e52f2 100755
+--- a/msm/vidc/hfi_common.c
++++ b/msm/vidc/hfi_common.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <dt-bindings/power/qcom-rpmpd.h>
+ #include "hfi_common.h"
+ 
+ #define FIRMWARE_SIZE			0X00A00000
+@@ -372,27 +373,24 @@ static int __acquire_regulator(struct regulator_info *rinfo,
+ 	int rc = 0;
+ 
+ 	if (rinfo->has_hw_power_collapse) {
+-		rc = regulator_set_mode(rinfo->regulator,
+-				REGULATOR_MODE_NORMAL);
++		rc = dev_pm_genpd_set_hwmode(rinfo->pd, false);
+ 		if (rc) {
+ 			/*
+ 			 * This is somewhat fatal, but nothing we can do
+-			 * about it. We can't disable the regulator w/o
++			 * about it. We can't disable the GDSC w/o
+ 			 * getting it back under s/w control
+ 			 */
+ 			s_vpr_e(sid,
+-				"Failed to acquire regulator control: %s\n",
++				"Failed to acquire GDSC control: %s\n",
+ 				rinfo->name);
+ 		} else {
+-
+-			s_vpr_h(sid, "Acquire regulator control from HW: %s\n",
++			s_vpr_h(sid, "Acquire GDSC control from HW: %s\n",
+ 					rinfo->name);
+-
+ 		}
+ 	}
+ 
+-	if (!regulator_is_enabled(rinfo->regulator)) {
+-		s_vpr_e(sid, "Regulator is not enabled %s\n",
++	if (!rinfo->enabled) {
++		s_vpr_e(sid, "GDSC is not enabled %s\n",
+ 			rinfo->name);
+ 		msm_vidc_res_handle_fatal_hw_error(device->res, true);
+ 	}
+@@ -405,14 +403,13 @@ static int __hand_off_regulator(struct regulator_info *rinfo, u32 sid)
+ 	int rc = 0;
+ 
+ 	if (rinfo->has_hw_power_collapse) {
+-		rc = regulator_set_mode(rinfo->regulator,
+-				REGULATOR_MODE_FAST);
++		rc = dev_pm_genpd_set_hwmode(rinfo->pd, true);
+ 		if (rc) {
+ 			s_vpr_e(sid,
+-				"Failed to hand off regulator control: %s\n",
++				"Failed to hand off GDSC control: %s\n",
+ 				rinfo->name);
+ 		} else {
+-			s_vpr_h(sid, "Hand off regulator control to HW: %s\n",
++			s_vpr_h(sid, "Hand off GDSC control to HW: %s\n",
+ 					rinfo->name);
+ 		}
+ 	}
+@@ -1103,9 +1100,22 @@ static int venus_hfi_flush_debug_queue(void *dev)
+ 	return rc;
+ }
+ 
++/* The CX level each video clock rate needs, from the bengal clock driver */
++static unsigned int __cx_level(u64 rate)
++{
++	if (rate <= 133333333)
++		return RPM_SMD_LEVEL_LOW_SVS;
++	if (rate <= 240000000)
++		return RPM_SMD_LEVEL_SVS;
++	if (rate <= 300000000)
++		return RPM_SMD_LEVEL_SVS_PLUS;
++	return RPM_SMD_LEVEL_NOM;
++}
++
+ static int __set_clk_rate(struct venus_hfi_device *device,
+ 		struct clock_info *cl, u64 rate, u32 sid)
+ {
++	unsigned long old_rate = device->clk_freq;
+ 	int rc = 0;
+ 	u64 threshold_freq = device->res->clk_freq_threshold;
+ 	struct cx_ipeak_client *ipeak = device->res->cx_ipeak_context;
+@@ -1122,6 +1132,17 @@ static int __set_clk_rate(struct venus_hfi_device *device,
+ 			device->clk_freq, rate, threshold_freq);
+ 	}
+ 
++	/* raise the voltage before the clock, lower it after */
++	if (rate >= old_rate) {
++		rc = dev_pm_genpd_set_performance_state(device->res->cx_pd,
++							__cx_level(rate));
++		if (rc) {
++			s_vpr_e(sid, "%s: Failed to vote CX for %llu: %d\n",
++				__func__, rate, rc);
++			return rc;
++		}
++	}
++
+ 	rc = clk_set_rate(clk, rate);
+ 	if (rc) {
+ 		s_vpr_e(sid,
+@@ -1130,6 +1151,10 @@ static int __set_clk_rate(struct venus_hfi_device *device,
+ 		return rc;
+ 	}
+ 
++	if (rate < old_rate)
++		dev_pm_genpd_set_performance_state(device->res->cx_pd,
++						   __cx_level(rate));
++
+ 	if (ipeak && device->clk_freq >= threshold_freq && rate < threshold_freq) {
+ 		rc = cx_ipeak_update(ipeak, false);
+ 		if (rc) {
+@@ -3284,28 +3309,50 @@ static void __deinit_regulators(struct venus_hfi_device *device)
+ 	struct regulator_info *rinfo = NULL;
+ 
+ 	venus_hfi_for_each_regulator_reverse(device, rinfo) {
+-		if (rinfo->regulator) {
+-			regulator_put(rinfo->regulator);
+-			rinfo->regulator = NULL;
++		if (rinfo->pd) {
++			dev_pm_domain_detach(rinfo->pd, false);
++			rinfo->pd = NULL;
+ 		}
+ 	}
++	if (device->res->cx_pd) {
++		dev_pm_domain_detach(device->res->cx_pd, false);
++		device->res->cx_pd = NULL;
++	}
++}
++
++static struct device *__attach_pd(struct venus_hfi_device *device,
++				const char *name)
++{
++	struct device *pd;
++
++	pd = dev_pm_domain_attach_by_name(&device->res->pdev->dev, name);
++	if (IS_ERR_OR_NULL(pd)) {
++		d_vpr_e("Failed to get power domain: %s\n", name);
++		return pd ? pd : ERR_PTR(-ENODEV);
++	}
++
++	return pd;
+ }
+ 
+ static int __init_regulators(struct venus_hfi_device *device)
+ {
+ 	int rc = 0;
+ 	struct regulator_info *rinfo = NULL;
++	struct device *pd;
++
++	pd = __attach_pd(device, "cx");
++	if (IS_ERR(pd))
++		return PTR_ERR(pd);
++	device->res->cx_pd = pd;
+ 
+ 	venus_hfi_for_each_regulator(device, rinfo) {
+-		rinfo->regulator = regulator_get(&device->res->pdev->dev,
+-				rinfo->name);
+-		if (IS_ERR_OR_NULL(rinfo->regulator)) {
+-			rc = PTR_ERR(rinfo->regulator) ?
+-				PTR_ERR(rinfo->regulator) : -EBADHANDLE;
+-			d_vpr_e("Failed to get regulator: %s\n", rinfo->name);
+-			rinfo->regulator = NULL;
++		pd = __attach_pd(device, rinfo->name);
++		if (IS_ERR(pd)) {
++			rc = PTR_ERR(pd);
+ 			goto err_reg_get;
+ 		}
++		rinfo->pd = pd;
++		rinfo->enabled = false;
+ 	}
+ 
+ 	return 0;
+@@ -3471,6 +3518,12 @@ static int __protect_cp_mem(struct venus_hfi_device *device)
+ 	}
+ 	mutex_unlock(&device->res->cb_lock);
+ 
++	/* no secure context banks here, but TrustZone still wants the range */
++	if (!memprot.cp_nonpixel_size) {
++		memprot.cp_nonpixel_start = device->res->cp_nonpixel[0];
++		memprot.cp_nonpixel_size = device->res->cp_nonpixel[1];
++	}
++
+ 	rc = qcom_scm_mem_protect_video(memprot.cp_start, memprot.cp_size,
+ 			memprot.cp_nonpixel_start, memprot.cp_nonpixel_size);
+ 
+@@ -3509,21 +3562,17 @@ static int __disable_regulator(struct regulator_info *rinfo,
+ 		goto disable_regulator_failed;
+ 	}
+ 
+-	if (!regulator_is_enabled(rinfo->regulator))
+-		d_vpr_e("%s: regulator %s already disabled\n",
+-			__func__, rinfo->name);
+-
+-	rc = regulator_disable(rinfo->regulator);
+-	if (rc) {
+-		d_vpr_e("Failed to disable %s: %d\n",
+-			rinfo->name, rc);
+-		goto disable_regulator_failed;
++	if (rinfo->enabled) {
++		rinfo->enabled = false;
++		rc = pm_runtime_put_sync_suspend(rinfo->pd);
++		if (rc < 0) {
++			d_vpr_e("Failed to disable %s: %d\n",
++				rinfo->name, rc);
++			goto disable_regulator_failed;
++		}
++		rc = 0;
+ 	}
+ 
+-	if (regulator_is_enabled(rinfo->regulator))
+-		d_vpr_e("%s: regulator %s not disabled\n",
+-			__func__, rinfo->name);
+-
+ 	return 0;
+ disable_regulator_failed:
+ 
+@@ -3543,6 +3592,12 @@ static int __enable_hw_power_collapse(struct venus_hfi_device *device, u32 sid)
+ 	return rc;
+ }
+ 
++static void __release_cx(struct venus_hfi_device *device)
++{
++	dev_pm_genpd_set_performance_state(device->res->cx_pd, 0);
++	pm_runtime_put_sync_suspend(device->res->cx_pd);
++}
++
+ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
+ {
+ 	int rc = 0, c = 0;
+@@ -3550,21 +3605,21 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
+ 
+ 	s_vpr_h(sid, "Enabling regulators\n");
+ 
+-	venus_hfi_for_each_regulator(device, rinfo) {
+-		if (regulator_is_enabled(rinfo->regulator))
+-			s_vpr_e(sid, "%s: regulator %s already enabled\n",
+-				__func__, rinfo->name);
++	rc = pm_runtime_resume_and_get(device->res->cx_pd);
++	if (rc < 0) {
++		s_vpr_e(sid, "Failed to enable CX: %d\n", rc);
++		return rc;
++	}
+ 
+-		rc = regulator_enable(rinfo->regulator);
+-		if (rc) {
++	venus_hfi_for_each_regulator(device, rinfo) {
++		rc = pm_runtime_resume_and_get(rinfo->pd);
++		if (rc < 0) {
+ 			s_vpr_e(sid, "Failed to enable %s: %d\n",
+ 					rinfo->name, rc);
+ 			goto err_reg_enable_failed;
+ 		}
+-
+-		if (!regulator_is_enabled(rinfo->regulator))
+-			s_vpr_e(sid, "%s: regulator %s not enabled\n",
+-				__func__, rinfo->name);
++		rc = 0;
++		rinfo->enabled = true;
+ 
+ 		s_vpr_h(sid, "Enabled regulator %s\n",
+ 				rinfo->name);
+@@ -3576,6 +3631,7 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
+ err_reg_enable_failed:
+ 	venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c)
+ 		__disable_regulator(rinfo, device);
++	__release_cx(device);
+ 
+ 	return rc;
+ }
+@@ -3587,6 +3643,7 @@ int __disable_regulators(struct venus_hfi_device *device)
+ 	d_vpr_h("Disabling regulators\n");
+ 	venus_hfi_for_each_regulator_reverse(device, rinfo)
+ 		__disable_regulator(rinfo, device);
++	__release_cx(device);
+ 
+ 	return 0;
+ }
+diff --git a/msm/vidc/hfi_common.h b/msm/vidc/hfi_common.h
+index 8f6480b48..c697a27fe 100755
+--- a/msm/vidc/hfi_common.h
++++ b/msm/vidc/hfi_common.h
+@@ -7,7 +7,8 @@
+ #define __HFI_COMMON_H__
+ 
+ #include <linux/clk.h>
+-#include <linux/regulator/consumer.h>
++#include <linux/pm_domain.h>
++#include <linux/pm_runtime.h>
+ #include <linux/clk-provider.h>
+ #include <linux/iommu.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+diff --git a/msm/vidc/msm_vidc_res_parse.c b/msm/vidc/msm_vidc_res_parse.c
+index 674957907..cd7bf4c20 100755
+--- a/msm/vidc/msm_vidc_res_parse.c
++++ b/msm/vidc/msm_vidc_res_parse.c
+@@ -507,95 +507,38 @@ static int msm_vidc_load_buffer_usage_table(
+ static int msm_vidc_load_regulator_table(
+ 		struct msm_vidc_platform_resources *res)
+ {
+-	int rc = 0;
+ 	struct platform_device *pdev = res->pdev;
++	struct device_node *np = pdev->dev.of_node;
+ 	struct regulator_set *regulators = &res->regulator_set;
+-	struct device_node *domains_parent_node = NULL;
+-	struct property *domains_property = NULL;
+-	int reg_count = 0;
++	const char *name;
++	int i, count;
+ 
+ 	regulators->count = 0;
+ 	regulators->regulator_tbl = NULL;
+ 
+-	domains_parent_node = pdev->dev.of_node;
+-	for_each_property_of_node(domains_parent_node, domains_property) {
+-		const char *search_string = "-supply";
+-		char *supply;
+-		bool matched = false;
+-
+-		/* check if current property is possibly a regulator */
+-		supply = strnstr(domains_property->name, search_string,
+-				strlen(domains_property->name) + 1);
+-		matched = supply && (*(supply + strlen(search_string)) == '\0');
+-		if (!matched)
+-			continue;
+-
+-		reg_count++;
++	count = of_property_count_strings(np, "power-domain-names");
++	if (count <= 0) {
++		d_vpr_e("No power domains found\n");
++		return -EINVAL;
+ 	}
+ 
+-	regulators->regulator_tbl = devm_kzalloc(&pdev->dev,
+-			sizeof(*regulators->regulator_tbl) *
+-			reg_count, GFP_KERNEL);
++	regulators->regulator_tbl = devm_kcalloc(&pdev->dev, count,
++			sizeof(*regulators->regulator_tbl), GFP_KERNEL);
++	if (!regulators->regulator_tbl)
++		return -ENOMEM;
+ 
+-	if (!regulators->regulator_tbl) {
+-		rc = -ENOMEM;
+-		d_vpr_e("Failed to alloc memory for regulator table\n");
+-		goto err_reg_tbl_alloc;
+-	}
+-
+-	for_each_property_of_node(domains_parent_node, domains_property) {
+-		const char *search_string = "-supply";
+-		char *supply;
+-		bool matched = false;
+-		struct device_node *regulator_node = NULL;
+-		struct regulator_info *rinfo = NULL;
+-
+-		/* check if current property is possibly a regulator */
+-		supply = strnstr(domains_property->name, search_string,
+-				strlen(domains_property->name) + 1);
+-		matched = supply && (supply[strlen(search_string)] == '\0');
+-		if (!matched)
++	/* GDSCs in the order they are switched on; CX follows the clock */
++	for (i = 0; i < count; i++) {
++		if (of_property_read_string_index(np, "power-domain-names", i,
++						  &name))
+ 			continue;
+-
+-		/* make sure prop isn't being misused */
+-		regulator_node = of_parse_phandle(domains_parent_node,
+-				domains_property->name, 0);
+-		if (IS_ERR(regulator_node)) {
+-			d_vpr_e("%s is not a phandle\n",
+-				domains_property->name);
++		if (!strcmp(name, "cx"))
+ 			continue;
+-		}
+-		regulators->count++;
+-
+-		/* populate regulator info */
+-		rinfo = &regulators->regulator_tbl[regulators->count - 1];
+-		rinfo->name = devm_kzalloc(&pdev->dev,
+-			(supply - domains_property->name) + 1, GFP_KERNEL);
+-		if (!rinfo->name) {
+-			rc = -ENOMEM;
+-			d_vpr_e("Failed to alloc memory for regulator name\n");
+-			goto err_reg_name_alloc;
+-		}
+-		strscpy(rinfo->name, domains_property->name,
+-			(supply - domains_property->name) + 1);
+-
+-		rinfo->has_hw_power_collapse = of_property_read_bool(
+-			regulator_node, "qcom,support-hw-trigger");
+-
+-		d_vpr_h("Found regulator %s: h/w collapse = %s\n",
+-				rinfo->name,
+-				rinfo->has_hw_power_collapse ? "yes" : "no");
++		regulators->regulator_tbl[regulators->count++].name = name;
++		d_vpr_h("Found GDSC %s\n", name);
+ 	}
+ 
+-	if (!regulators->count)
+-		d_vpr_h("No regulators found");
+-
+ 	return 0;
+-
+-err_reg_name_alloc:
+-err_reg_tbl_alloc:
+-	msm_vidc_free_regulator_table(res);
+-	return rc;
+ }
+ 
+ static int msm_vidc_load_clock_table(
+@@ -928,6 +871,9 @@ int read_platform_resources_from_dt(
+ 		goto err_load_regulator_table;
+ 	}
+ 
++	of_property_read_u32_array(pdev->dev.of_node, "qcom,cp-nonpixel-range",
++				   res->cp_nonpixel, 2);
++
+ 	rc = msm_vidc_load_bus_table(res);
+ 	if (rc) {
+ 		d_vpr_e("Failed to load bus table: %d\n", rc);
+@@ -1004,7 +950,24 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_platform_resources *res,
+ 		goto remove_cb;
+ 	}
+ 
++	 /*
++	  * gta4lwifi: buffers go below the end of the bank's address pool (the
++	  * core keeps the rest for itself). Mappings are handed out from the
++	  * top, so the start of the pool is only checked, in msm_smem.c.
++	  */
++	 rc = dma_set_mask_and_coherent(dev, (u64)cb->addr_range.start +
++					cb->addr_range.size - 1);
++	 if (rc) {
++		d_vpr_e("%s: no DMA mask: %d\n", __func__, rc);
++		goto remove_cb;
++	 }
++
+ 	 cb->domain = iommu_get_domain_for_dev(cb->dev);
++	 if (!cb->domain) {
++		d_vpr_e("%s: no IOMMU domain\n", __func__);
++		rc = -ENODEV;
++		goto remove_cb;
++	 }
+ 
+ 	 /*
+ 	  * When memory is fragmented, below configuration increases the
+diff --git a/msm/vidc/msm_vidc_resources.h b/msm/vidc/msm_vidc_resources.h
+index ac6dd6eca..208800466 100755
+--- a/msm/vidc/msm_vidc_resources.h
++++ b/msm/vidc/msm_vidc_resources.h
+@@ -55,9 +55,11 @@ struct buffer_usage_set {
+ };
+ 
+ struct regulator_info {
+-	struct regulator *regulator;
++	/* gta4lwifi: a GDSC is a power domain on 6.12, not a regulator */
++	struct device *pd;
++	bool enabled;
+ 	bool has_hw_power_collapse;
+-	char *name;
++	const char *name;
+ };
+ 
+ struct regulator_set {
+@@ -163,6 +165,7 @@ struct msm_vidc_platform_resources {
+ 	uint32_t max_bframe_mbs_per_sec;
+ 	struct platform_device *pdev;
+ 	struct regulator_set regulator_set;
++	struct device *cx_pd;
+ 	struct clock_set clock_set;
+ 	struct bus_set bus_set;
+ 	struct reset_set reset_set;
+@@ -210,6 +213,8 @@ struct msm_vidc_platform_resources {
+ 	uint32_t has_vpp_delay;
+ 	bool enc_auto_dynamic_fps;
+ 	bool no_cvp;
++	/* start and size of the secure non-pixel range, for TrustZone */
++	u32 cp_nonpixel[2];
+ };
+ 
+ static inline bool is_iommu_present(struct msm_vidc_platform_resources *res)
