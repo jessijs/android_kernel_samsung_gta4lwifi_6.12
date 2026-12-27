@@ -1,0 +1,117 @@
+From 380c386b15ba19efc4e712cfe47f932b57670fac Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sun, 27 Dec 2026 02:24:50 -0300
+Subject: [PATCH] drm/panel: novatek-nt36523: write the brightness from a
+ worker
+
+In video mode the DSI host waits for the end of the active area before it
+sends a command. On the SM-T500 one brightness write takes about 34 ms, and
+the compositor waits for it: dragging the brightness slider runs at 31 fps,
+with 94% of the frames late, while the volume slider next to it runs at 62.
+
+Queue the write and always send the latest level. Turning the backlight off
+stays synchronous, because the panel goes down right after it.
+---
+ drivers/gpu/drm/panel/panel-novatek-nt36523.c | 54 +++++++++++++++----
+ 1 file changed, 45 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36523.c b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+index 96d46f5..d9a7f51 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36523.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+@@ -7,11 +7,13 @@
+ 
+ #include <linux/backlight.h>
+ #include <linux/delay.h>
++#include <linux/devm-helpers.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/workqueue.h>
+ 
+ #include <video/mipi_display.h>
+ 
+@@ -38,6 +40,8 @@ struct panel_info {
+ 	struct gpio_desc *reset_gpio;
+ 	struct gpio_desc *vcc_gpio;
+ 	struct backlight_device *backlight;
++	struct work_struct bl_work;
++	u16 bl_level;
+ 	struct regulator *vddio;
+ };
+ 
+@@ -1625,21 +1629,48 @@ static const struct drm_panel_funcs nt36523_panel_funcs = {
+ 	.get_orientation = nt36523_get_orientation,
+ };
+ 
+-static int nt36523_bl_update_status(struct backlight_device *bl)
++static int nt36523_bl_write(struct mipi_dsi_device *dsi, u16 brightness)
+ {
+-	struct mipi_dsi_device *dsi = bl_get_data(bl);
+-	u16 brightness = backlight_get_brightness(bl);
+ 	int ret;
+ 
+-	if (brightness > 0 && brightness < 45)
+-		brightness = 45;
+-
+ 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+-
+ 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+ 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+-	if (ret < 0)
+-		return ret;
++
++	return ret < 0 ? ret : 0;
++}
++
++static void nt36523_bl_work(struct work_struct *work)
++{
++	struct panel_info *pinfo = container_of(work, struct panel_info, bl_work);
++	int ret;
++
++	ret = nt36523_bl_write(pinfo->dsi[0], READ_ONCE(pinfo->bl_level));
++	if (ret)
++		dev_err_ratelimited(&pinfo->dsi[0]->dev,
++				    "failed to set brightness: %d\n", ret);
++}
++
++/*
++ * In video mode the DSI host only sends a command after the end of the active
++ * area, so a write takes up to two frames. The caller is the compositor, which
++ * would miss a vsync at every step of the brightness slider: leave the write to
++ * a worker, which always sends the latest level. Turning the backlight off
++ * stays synchronous, because the panel goes down right after it.
++ */
++static int nt36523_bl_update_status(struct backlight_device *bl)
++{
++	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	struct panel_info *pinfo = mipi_dsi_get_drvdata(dsi);
++	u16 brightness = backlight_get_brightness(bl);
++
++	if (!brightness) {
++		cancel_work_sync(&pinfo->bl_work);
++		return nt36523_bl_write(dsi, 0);
++	}
++
++	WRITE_ONCE(pinfo->bl_level, max_t(u16, brightness, 45));
++	queue_work(system_highpri_wq, &pinfo->bl_work);
+ 
+ 	return 0;
+ }
+@@ -1732,6 +1763,11 @@ static int nt36523_probe(struct mipi_dsi_device *dsi)
+ 	pinfo->panel.prepare_prev_first = true;
+ 
+ 	if (pinfo->desc->has_dcs_backlight) {
++		/* before the backlight, so that it is cancelled after it is gone */
++		ret = devm_work_autocancel(dev, &pinfo->bl_work, nt36523_bl_work);
++		if (ret)
++			return ret;
++
+ 		pinfo->panel.backlight = nt36523_create_backlight(dsi);
+ 		if (IS_ERR(pinfo->panel.backlight))
+ 			return dev_err_probe(dev, PTR_ERR(pinfo->panel.backlight),
+-- 
+2.56.1.windows.2
+
