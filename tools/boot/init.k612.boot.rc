@@ -1,0 +1,11 @@
+# Boot time (kernel 6.12). 4.19 boots with the performance governor and
+# init.qcom.post_boot.sh selects schedutil at sys.boot_completed=1. 6.12 starts with
+# schedutil, and short CPU-bound boot steps took 2.5 to 4.6 times longer.
+on init
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor performance
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor performance
+
+# post_boot.sh does this too. Without it the tablet would stay at the top clock.
+on property:sys.boot_completed=1
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor schedutil
