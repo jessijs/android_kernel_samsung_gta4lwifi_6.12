@@ -1,12 +1,14 @@
 # Kernel 6.12 SM-T500: onde parei (25/12/2026, Fase 11 em andamento)
 
+**Correção (27/12/2026):** os consumos em sono anotados abaixo (0,2 a 0,5%/h, ~15 mA) não valem: o driver supunha 15 mA no sono. Medido com o CW2017: cerca de 1,4%/h. Estado atual em [HYPEROS4.md](HYPEROS4.md).
+
 ## Fase 11: KGSL + driver Adreno, na HyperOS 4 🟨
 
 Branch: `claude/project-thread-wop87y` (sem PR ainda). Um kernel, dois modos: Mesa é o padrão, e `msm.skip_gpu=1 msm_kgsl.enable=1` liga o KGSL.
 No tablet: HyperOS 4, boot KGSL v4 (`7a54c72`, run 218) e vendor KGSL v4. Tudo em `C:\k612\kgsl612` (ler `LEIA_ME.md`); a volta para o Mesa fica em `volta\`.
 
 - 🟩 KGSL roda no 6.12, com UBWC e imagem certa. Menos quadros atrasados que o Mesa em Recentes e ao abrir app; empate técnico com o 4.19 ao abrir app.
-- 🟩 Sono igual ao do Mesa (0,22%/h). SELinux enforcing.
+- 🟩 Sono: mesmo tempo suspenso que com o Mesa (o 0,22%/h não vale, ver a correção acima). SELinux enforcing.
 - 🟩 Bluetooth da HyperOS liga sozinho após reiniciar (vendor v3).
 - 🟨 Matriz de cor do display (patch `0030`, run 218): no tablet desde 25/12, falta o teste da saturação.
 - 🟩 Câmera no KGSL (`libcamera/patches/0031` a `0033`): frontal e traseira funcionam, já no vendor v4. Falta conferir foco traseiro e vídeo.
