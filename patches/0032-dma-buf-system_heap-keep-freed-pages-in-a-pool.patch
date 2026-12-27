@@ -1,0 +1,417 @@
+From 92cf23daa79f0b709112ec18de0b923fa61aa6ed Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sun, 27 Dec 2026 02:20:17 +0000
+Subject: [PATCH] dma-buf: system_heap: keep freed pages in a pool
+
+The 4.19 ION system heap kept freed pages and handed them out again. The
+DMA-BUF system heap takes every page from the buddy allocator, zeroes it and,
+for uncached buffers, flushes it, all inside the allocation call. One UI
+allocates new screen-sized buffers each time Recents or the notification
+panel opens, so that cost lands in the animation.
+
+Keep freed pages in a pool of up to 64 MiB. A low priority thread zeroes and
+flushes them after the free. The pool is reclaimable.
+/sys/module/system_heap/parameters/ has pool_max_mb (0 turns it off),
+pool_kb, pool_hits and pool_misses.
+---
+ drivers/dma-buf/heaps/system_heap.c | 314 ++++++++++++++++++++++++----
+ 1 file changed, 272 insertions(+), 42 deletions(-)
+
+diff --git a/drivers/dma-buf/heaps/system_heap.c b/drivers/dma-buf/heaps/system_heap.c
+index e541e7c68..3b06e0978 100644
+--- a/drivers/dma-buf/heaps/system_heap.c
++++ b/drivers/dma-buf/heaps/system_heap.c
+@@ -17,11 +17,15 @@
+ #include <linux/err.h>
+ #include <linux/highmem.h>
+ #include <linux/iommu.h>
++#include <linux/kthread.h>
+ #include <linux/mm.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/printk.h>
+ #include <linux/scatterlist.h>
++#include <linux/shrinker.h>
+ #include <linux/slab.h>
++#include <linux/spinlock.h>
+ #include <linux/swiotlb.h>
+ #include <linux/vmalloc.h>
+ 
+@@ -79,6 +83,253 @@ static const unsigned int orders[] = {ORDER_1M, ORDER_64K, ORDER_FOR_PAGE_SIZE};
+ 
+ #define NUM_ORDERS ARRAY_SIZE(orders)
+ 
++/*
++ * gta4lwifi: page pool, as the 4.19 ION system heap had.
++ *
++ * Freed pages go to a dirty list. A low priority thread zeroes them, writes
++ * them back from the CPU caches and moves them to the clean list, from which
++ * allocations are served without zeroing or cache maintenance. Clean pages
++ * fit both the cached and the uncached heap. The pool is reclaimable and
++ * bounded by the pool_max_mb parameter; 0 turns it off at run time.
++ */
++struct sys_pool {
++	struct list_head clean[NUM_ORDERS];
++	struct list_head dirty[NUM_ORDERS];
++	unsigned long nr_pages;		/* base pages on both lists */
++	spinlock_t lock;		/* protects all of the above */
++};
++
++static struct sys_pool pool = {
++	.lock = __SPIN_LOCK_UNLOCKED(pool.lock),
++};
++static struct kthread_worker *pool_worker;	/* NULL: no pool */
++static struct kthread_work pool_work;
++
++static unsigned int pool_max_mb = 64;
++static unsigned long pool_hits;
++static unsigned long pool_misses;
++module_param(pool_hits, ulong, 0444);
++MODULE_PARM_DESC(pool_hits, "Base pages served from the pool");
++module_param(pool_misses, ulong, 0444);
++MODULE_PARM_DESC(pool_misses, "Base pages served from the buddy allocator (approximate)");
++
++static unsigned long pool_max_pages(void)
++{
++	return (unsigned long)READ_ONCE(pool_max_mb) << (20 - PAGE_SHIFT);
++}
++
++static void pool_account(struct page *page, int i, bool add)
++{
++	long nr = 1L << orders[i];
++
++	lockdep_assert_held(&pool.lock);
++	if (!add)
++		nr = -nr;
++	pool.nr_pages += nr;
++	mod_node_page_state(page_pgdat(page), NR_KERNEL_MISC_RECLAIMABLE, nr);
++}
++
++static struct page *pool_pop(struct list_head *list, int i)
++{
++	struct page *page = list_first_entry_or_null(list, struct page, lru);
++
++	if (page) {
++		list_del(&page->lru);
++		pool_account(page, i, false);
++	}
++	return page;
++}
++
++static struct page *pool_get_clean(int i)
++{
++	struct page *page;
++
++	if (!pool_worker)
++		return NULL;
++
++	spin_lock(&pool.lock);
++	page = pool_pop(&pool.clean[i], i);
++	if (page)
++		pool_hits += 1UL << orders[i];
++	spin_unlock(&pool.lock);
++	return page;
++}
++
++/* takes the page, or returns false if the caller has to free it */
++static bool pool_add(struct page *page, int i, struct list_head *list)
++{
++	bool added = false;
++
++	spin_lock(&pool.lock);
++	if (pool.nr_pages + (1UL << orders[i]) <= pool_max_pages()) {
++		list_add_tail(&page->lru, list);
++		pool_account(page, i, true);
++		added = true;
++	}
++	spin_unlock(&pool.lock);
++	return added;
++}
++
++static void system_heap_free_page(struct page *page)
++{
++	unsigned int order = compound_order(page);
++	int i;
++
++	if (pool_worker && page_count(page) == 1) {
++		for (i = 0; i < NUM_ORDERS; i++) {
++			if (orders[i] != order)
++				continue;
++			if (pool_add(page, i, &pool.dirty[i]))
++				return;
++			break;
++		}
++	}
++	__free_pages(page, order);
++}
++
++/*
++ * Pages are zeroed by the CPU through the cacheable linear map, which leaves
++ * dirty cache lines. Uncached buffers bypass the CPU cache, so if those lines
++ * were evicted later they would overwrite the buffer with stale zeros. Map
++ * (which cleans and invalidates the cache) and unmap the page, so that RAM
++ * holds the zeros and no dirty cache lines remain.
++ */
++static int system_heap_flush_page(struct page *page)
++{
++	struct device *dev = dma_heap_get_dev(sys_uncached_heap);
++	size_t size = page_size(page);
++	dma_addr_t addr;
++
++	addr = dma_map_page(dev, page, 0, size, DMA_BIDIRECTIONAL);
++	if (dma_mapping_error(dev, addr))
++		return -ENOMEM;
++	dma_unmap_page(dev, addr, size, DMA_BIDIRECTIONAL);
++	return 0;
++}
++
++static void pool_clean_work(struct kthread_work *work)
++{
++	struct page *page;
++	int i, n;
++
++	for (i = 0; i < NUM_ORDERS; i++) {
++		for (;;) {
++			spin_lock(&pool.lock);
++			page = pool_pop(&pool.dirty[i], i);
++			spin_unlock(&pool.lock);
++			if (!page)
++				break;
++
++			for (n = 0; n < 1 << orders[i]; n++)
++				clear_highpage(page + n);
++			if (system_heap_flush_page(page) ||
++			    !pool_add(page, i, &pool.clean[i]))
++				__free_pages(page, orders[i]);
++			cond_resched();
++		}
++	}
++}
++
++/* frees at least nr base pages if the pool has them, small orders first */
++static unsigned long pool_drain(unsigned long nr)
++{
++	unsigned long freed = 0;
++	struct page *page;
++	int i;
++
++	while (freed < nr) {
++		page = NULL;
++		spin_lock(&pool.lock);
++		for (i = NUM_ORDERS - 1; i >= 0 && !page; i--) {
++			page = pool_pop(&pool.dirty[i], i);
++			if (!page)
++				page = pool_pop(&pool.clean[i], i);
++		}
++		spin_unlock(&pool.lock);
++		if (!page)
++			break;
++		freed += compound_nr(page);
++		__free_pages(page, compound_order(page));
++	}
++	return freed;
++}
++
++static unsigned long pool_shrink_count(struct shrinker *s,
++				       struct shrink_control *sc)
++{
++	return READ_ONCE(pool.nr_pages) ?: SHRINK_EMPTY;
++}
++
++static unsigned long pool_shrink_scan(struct shrinker *s,
++				      struct shrink_control *sc)
++{
++	return pool_drain(sc->nr_to_scan) ?: SHRINK_STOP;
++}
++
++static int pool_max_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned long nr, max;
++	int ret;
++
++	ret = param_set_uint_minmax(val, kp, 0, 512);
++	if (ret || !pool_worker)
++		return ret;
++
++	max = pool_max_pages();
++	nr = READ_ONCE(pool.nr_pages);
++	if (nr > max)
++		pool_drain(nr - max);
++	return 0;
++}
++
++static const struct kernel_param_ops pool_max_ops = {
++	.set = pool_max_set,
++	.get = param_get_uint,
++};
++module_param_cb(pool_max_mb, &pool_max_ops, &pool_max_mb, 0644);
++MODULE_PARM_DESC(pool_max_mb, "Upper bound of the page pool in MiB (0: off)");
++
++static int pool_kb_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%lu\n",
++			  READ_ONCE(pool.nr_pages) << (PAGE_SHIFT - 10));
++}
++
++static const struct kernel_param_ops pool_kb_ops = {
++	.get = pool_kb_get,
++};
++module_param_cb(pool_kb, &pool_kb_ops, NULL, 0444);
++MODULE_PARM_DESC(pool_kb, "Current size of the page pool in KiB");
++
++/* the heaps work without the pool, so failures here are not fatal */
++static void pool_init(void)
++{
++	struct kthread_worker *worker;
++	struct shrinker *shrinker;
++	int i;
++
++	for (i = 0; i < NUM_ORDERS; i++) {
++		INIT_LIST_HEAD(&pool.clean[i]);
++		INIT_LIST_HEAD(&pool.dirty[i]);
++	}
++	kthread_init_work(&pool_work, pool_clean_work);
++
++	shrinker = shrinker_alloc(0, "dmabuf-system-heap-pool");
++	if (!shrinker)
++		return;
++	worker = kthread_create_worker(0, "dmabuf_pool");
++	if (IS_ERR(worker)) {
++		shrinker_free(shrinker);
++		return;
++	}
++	sched_set_normal(worker->task, 10);
++
++	shrinker->count_objects = pool_shrink_count;
++	shrinker->scan_objects = pool_shrink_scan;
++	shrinker_register(shrinker);
++	pool_worker = worker;
++}
++
+ static bool needs_swiotlb_bounce(struct device *dev, struct sg_table *table)
+ {
+ 	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+@@ -361,11 +612,10 @@ static void system_heap_dma_buf_release(struct dma_buf *dmabuf)
+ 	int i;
+ 
+ 	table = &buffer->sg_table;
+-	for_each_sgtable_sg(table, sg, i) {
+-		struct page *page = sg_page(sg);
+-
+-		__free_pages(page, compound_order(page));
+-	}
++	for_each_sgtable_sg(table, sg, i)
++		system_heap_free_page(sg_page(sg));
++	if (pool_worker)
++		kthread_queue_work(pool_worker, &pool_work);
+ 	sg_free_table(table);
+ 	kfree(buffer);
+ }
+@@ -384,7 +634,8 @@ static const struct dma_buf_ops system_heap_buf_ops = {
+ };
+ 
+ static struct page *alloc_largest_available(unsigned long size,
+-					    unsigned int max_order)
++					    unsigned int max_order,
++					    bool uncached)
+ {
+ 	struct page *page;
+ 	int i;
+@@ -395,9 +646,19 @@ static struct page *alloc_largest_available(unsigned long size,
+ 		if (max_order < orders[i])
+ 			continue;
+ 
++		page = pool_get_clean(i);
++		if (page)
++			return page;
++
+ 		page = alloc_pages(order_flags[i], orders[i]);
+ 		if (!page)
+ 			continue;
++		pool_misses += 1UL << orders[i];
++		/* pages of the pool have been flushed already */
++		if (uncached && system_heap_flush_page(page)) {
++			__free_pages(page, orders[i]);
++			return NULL;
++		}
+ 		return page;
+ 	}
+ 	return NULL;
+@@ -442,7 +703,8 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
+ 			goto free_buffer;
+ 		}
+ 
+-		page = alloc_largest_available(size_remaining, max_order);
++		page = alloc_largest_available(size_remaining, max_order,
++					       uncached);
+ 		if (!page)
+ 			goto free_buffer;
+ 
+@@ -475,17 +737,6 @@ static struct dma_buf *system_heap_do_allocate(struct dma_heap *heap,
+ 		goto free_pages;
+ 	}
+ 
+-	/*
+-	 * For uncached buffers, we need to initially flush cpu cache, since
+-	 * the __GFP_ZERO on the allocation means the zeroing was done by the
+-	 * cpu and thus it is likely cached. Map (and implicitly flush) and
+-	 * unmap it now so we don't get corruption later on.
+-	 */
+-	if (buffer->uncached) {
+-		dma_map_sgtable(dma_heap_get_dev(heap), table, DMA_BIDIRECTIONAL, 0);
+-		dma_unmap_sgtable(dma_heap_get_dev(heap), table, DMA_BIDIRECTIONAL, 0);
+-	}
+-
+ 	return dmabuf;
+ 
+ free_pages:
+@@ -514,36 +765,14 @@ static struct dma_buf *system_heap_allocate(struct dma_heap *heap,
+ static struct page *system_heap_alloc_pages_cb(void *priv, unsigned long size_remaining,
+ 					       unsigned int max_order)
+ {
+-	return alloc_largest_available(size_remaining, max_order);
++	return alloc_largest_available(size_remaining, max_order, false);
+ }
+ 
+ /* Like system_heap_alloc_pages_cb(), but also flush dirty cache lines from zeroing to RAM. */
+ static struct page *system_uncached_heap_alloc_pages_cb(void *priv, unsigned long size_remaining,
+ 							unsigned int max_order)
+ {
+-	struct device *dev = dma_heap_get_dev(priv);
+-	struct page *page;
+-	dma_addr_t addr;
+-
+-	page = alloc_largest_available(size_remaining, max_order);
+-	if (!page)
+-		return NULL;
+-
+-	/*
+-	 * Pages are allocated with __GFP_ZERO, so the CPU zeroes them through the cacheable linear
+-	 * map leaving dirty cache lines. Uncached buffers bypass the CPU cache, so if those dirty
+-	 * lines were evicted later they would overwrite buffer contents with stale zeros. Map
+-	 * (which cleans and invalidates the cache) and unmap the page now so RAM holds the zeros
+-	 * and no dirty cache lines remain.
+-	 */
+-	addr = dma_map_page(dev, page, 0, page_size(page), DMA_BIDIRECTIONAL);
+-	if (dma_mapping_error(dev, addr)) {
+-		__free_pages(page, compound_order(page));
+-		return NULL;
+-	}
+-	dma_unmap_page(dev, addr, page_size(page), DMA_BIDIRECTIONAL);
+-
+-	return page;
++	return alloc_largest_available(size_remaining, max_order, true);
+ }
+ 
+ static void system_heap_free_recycle_ctx(struct system_heap_recycle_ctx *ctx)
+@@ -768,6 +997,7 @@ static int system_heap_create(void)
+ 		return PTR_ERR(sys_uncached_heap);
+ 
+ 	dma_coerce_mask_and_coherent(dma_heap_get_dev(sys_uncached_heap), DMA_BIT_MASK(64));
++	pool_init();
+ 	mb(); /* make sure we only set allocate/prepare_recycle after dma_mask is set */
+ 	system_uncached_heap_ops.ops.allocate = system_uncached_heap_allocate;
+ 	system_uncached_heap_ops.prepare_recycle = system_uncached_heap_prepare_recycle;
+-- 
+2.43.0
+
