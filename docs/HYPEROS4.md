@@ -1,6 +1,6 @@
 # HyperOS 4 on the 6.12 kernel: state on 2026-12-27
 
-HyperOS 4 (Android 17, port for the SM-T500) is the ROM this kernel is being finished on. The code is on the branch [`6.12-hyperos4-final`](https://github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12/tree/6.12-hyperos4-final) and is **not in `main` yet**. There is no public package yet.
+HyperOS 4 (Android 17, port for the SM-T500) is the ROM this kernel is being finished on. The KGSL driver, the Qualcomm camera driver, the CW2017 gauge (patch `0031`) and the boot time changes are in `main`. Patches `0032` to `0036` and the video driver are on the branch [`6.12-hyperos4-final`](https://github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12/tree/6.12-hyperos4-final), and deep sleep is on [`6.12-hyperos4-sono`](https://github.com/jessijs/android_kernel_samsung_gta4lwifi_6.12/tree/6.12-hyperos4-sono). There is no public package yet.
 
 🟩 confirmed on the tablet · 🟨 in progress or in test · ⬜ open
 
@@ -21,7 +21,7 @@ When memory runs out as a video starts, Firefox falls back to software decoding.
 
 ## 🟨 In test
 
-- **Drain with the screen off.** The first night with a real gauge measured about 1.4 % per hour (about 104 mA), 99 % of the time suspended and no app holding the tablet awake. The likely cause is that the device tree stops at the CPU clusters, so the rest of the chip never powers down. The fix is on the branch `6.12-hyperos4-sono` (CI run 238). It has not been proven on the tablet.
+- **Drain with the screen off.** The first night with a real gauge measured about 1.4 % per hour (about 104 mA), 99 % of the time suspended and no app holding the tablet awake. The device tree stopped at the CPU clusters, so the application processor never powered down. With the fix on `6.12-hyperos4-sono` (`a992de2`, CI run 238) it powered down 14 times, for about 740 of the 752 seconds in suspend, and the tablet woke up by the button and by the cable without a reboot. The whole chip still does not reach its deepest mode, because the sensor and audio DSP did not sleep once. The new drain is being measured. That build also has a modem counter that must not be read: reading it is the likely cause of one reboot, and it will be removed.
 - **Scrolling and the app drawer.** Small stutters. In Settings, letting the GPU review its clock every 10 ms instead of 50 ms cut the slowest 1 % of frames from 61-69 ms to 28-36 ms, in two runs of each. It is not in the kernel yet. The cause in the drawer is still open.
 
 ## ⬜ Open
