@@ -23,11 +23,14 @@ grep -q 'soc: soc {' "$DTS/sm6115.dtsi"
 grep -q 'sdhc_1: sdhci@4744000 {' "$DTS/sm6115.dtsi"
 grep -q 'usb_dwc3: dwc3@4e00000 {' "$DTS/sm6115.dtsi"
 
-cp "$OVL"/dts/qcom/sm6115-samsung-gta4lwifi.dts "$DTS/"
-grep -q "sm6115-samsung-gta4lwifi.dtb" "$DTS/Makefile" || \
-  echo 'dtb-$(CONFIG_ARCH_QCOM) += sm6115-samsung-gta4lwifi.dtb' >> "$DTS/Makefile"
-
-# 3) build the DTB with symbols so the bootloader can apply our dtbo
-grep -q "DTC_FLAGS_sm6115-samsung-gta4lwifi" "$DTS/Makefile" || \
-  echo 'DTC_FLAGS_sm6115-samsung-gta4lwifi := -@' >> "$DTS/Makefile"
+# Two device trees: the normal one, and -camx, the same tablet with the cameras
+# on the Qualcomm Spectra driver. Both are built with symbols (-@) so the
+# bootloader can apply our dtbo.
+for dtb in sm6115-samsung-gta4lwifi sm6115-samsung-gta4lwifi-camx; do
+  cp "$OVL/dts/qcom/$dtb.dts" "$DTS/"
+  grep -q "+= $dtb\.dtb" "$DTS/Makefile" || \
+    echo "dtb-\$(CONFIG_ARCH_QCOM) += $dtb.dtb" >> "$DTS/Makefile"
+  grep -q "^DTC_FLAGS_$dtb " "$DTS/Makefile" || \
+    echo "DTC_FLAGS_$dtb := -@" >> "$DTS/Makefile"
+done
 echo "overlay applied to $ACK"

@@ -1,0 +1,43 @@
+From a023672fb83ded3257bdcac27f2a7d606fa32428 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sat, 26 Dec 2026 03:57:50 +0000
+Subject: [PATCH] kgsl: do not read past the end of an IB in the GPU snapshot
+
+A GPU hang of the HyperOS launcher rebooted the tablet. The hang alone is
+recoverable, but the snapshot taken for it walked the IB past its end and hit
+an unmapped page in adreno_ib_find_objs(), which is a kernel panic.
+
+The loop breaks when fewer than pktsize dwords are left, but the packet also
+has a header. When exactly pktsize are left, the counter goes from 0 to
+UINT64_MAX and the walk only stops at a page fault.
+---
+ adreno_cp_parser.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/adreno_cp_parser.c b/adreno_cp_parser.c
+index 8e6ad60..f204ac3 100644
+--- a/adreno_cp_parser.c
++++ b/adreno_cp_parser.c
+@@ -455,12 +455,16 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
+ 		else
+ 			break;
+ 
+-		/* Check if rem is less than pktsize before decrementing */
+-		if (rem < pktsize)
++		/*
++		 * rem counts the header too. With rem equal to pktsize the
++		 * subtraction below and the rem-- of the loop would take it
++		 * below zero, and the loop would run past the end of the IB.
++		 */
++		if (rem <= pktsize)
+ 			break;
+ 
+ 		if (pkt_is_type7(hdr)) {
+-			if (adreno_cmd_is_ib(adreno_dev, hdr)) {
++			if (adreno_cmd_is_ib(adreno_dev, hdr) && pktsize >= 3) {
+ 				u64 size = src[i + 3];
+ 				u64 gpuaddribn = ((u64)(src[i + 2]) << 32) | src[i + 1];
+ 				s64 next_ibbase = get_ib_base(adreno_dev, ib_level + IB_LEVEL_1);
+-- 
+2.43.0
+

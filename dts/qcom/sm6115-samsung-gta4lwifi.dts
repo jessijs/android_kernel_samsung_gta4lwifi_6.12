@@ -1590,6 +1590,28 @@
 
 };
 
+/*
+ * QUP SE2 (the fuel gauge) is set up by the firmware for GPI DMA only, with no
+ * FIFO mode. Channel mask, stream ID and interrupts in sm6115.dtsi match stock.
+ */
+&gpi_dma0 {
+	status = "okay";
+};
+
+/*
+ * CellWise CW2017 fuel gauge on QUP SE2 I2C, as on stock. Read-only: the level
+ * and the battery temperature of "battery" (pmi632_chg_lite) come from it.
+ */
+&i2c2 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	fuel-gauge@63 {
+		compatible = "cellwise,cw2017";
+		reg = <0x63>;
+	};
+};
+
 &lpass_tlmm {
 	lpi_i2s1_active: lpi-i2s1-active-state {
 		sck-pins {

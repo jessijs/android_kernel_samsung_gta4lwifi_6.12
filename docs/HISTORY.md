@@ -193,10 +193,61 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 
 - HyperOS gets slow after some time of use, on 4.19 **and** 6.12 (reported by Joao). It did not show up in 2h18 of logging on 6.12 (only the swap grew); that log is the reference for the good state. Cause unknown.
 - 4.19 has WALT, schedtune, cpu-boost and `msm_performance`; 6.12 only got part of the last one (patch `0027`). Whether a touch boost is worth it depends on how it feels with a finger.
-- The GPU governor is `simple_ondemand` (50 ms). The `msm-adreno-tz` of 4.19 (10 ms, decided by TrustZone) is not in the public KGSL; porting it needs the DCVS SCM calls. No need seen so far.
+- The GPU governor is `simple_ondemand` (50 ms). The `msm-adreno-tz` of 4.19 (10 ms, decided by TrustZone) is in the public KGSL source but not built here: it needs the `qcom_scm_dcvs_*` calls, which 6.12 does not have. No need seen so far.
 - Newer Adreno userspace, and the final choice between Mesa and KGSL.
 
 Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
+
+## 🟨 Phase 12: the Qualcomm camera stack (IN PROGRESS, 2026-12-25, branch `js/project-thread-t3dyj6`)
+
+Goal: run the stock camera program of the T500 (CamX, 64-bit) on 6.12, with the hardware ISP (TFE + OPE), autofocus and tuning it brings, instead of the software ISP of libcamera. The device tree in the boot image is the switch: the normal one keeps CAMSS + libcamera, `sm6115-samsung-gta4lwifi-camx.dtb` gives the cameras to the Qualcomm driver. No proprietary file is in this repository.
+
+### 🟩 Proven on the tablet (first boot, CI run 219)
+
+| Step | What it does |
+|------|--------|
+| 12.1 driver | [qualcomm-linux/camera-driver](https://github.com/qualcomm-linux/camera-driver) `6634d6a`, made for Shikra, whose camera block is the one of the SM6115 with one TFE and one CSIPHY less. `scripts/add_camera.sh` puts it in the tree; `camera/patches/0001` makes it build inside the kernel. |
+| 12.2 old userspace (`camera/patches/0002`) | The CamX of the vendor speaks the 4.19 ABI: opcodes, handles, I2C masks, link control, flash and OPE stripes differ from the public driver. |
+| 12.3 CSIPHY v2.0.1 (`camera/patches/0003`) | Register table of the 4.19 kernel for the SM6115 PHY. The old ABI has the lane mask where the new one has a reserved field, and counts the clock lane in the lane assignment. |
+| 12.4 device tree | Sensors, eeproms and focus motor of the T500 with the values of the 4.19 overlay. The rails are GPIOs that the driver toggles, so one dummy regulator stands for all of them. CX is the parent of the camera GDSC, for the OPP votes to reach it. The OPE stays at one rate, because the slower ones reprogram GPLL8 while it runs (see patch `0015`). |
+
+The tablet starts normally with this kernel and the CamX vendor, SELinux enforcing. Every part of the driver binds (CPAS, CDM, TFE, CSID, OPE, CSIPHY 0 to 2, CCI, sensors, eeproms, focus motor) and the stock CamX opens it and sends its probes.
+
+### 🟩 12.5 Both sensors answer (`camera/patches/0004`, CI run 222)
+
+On the first boot all probes read ID 0 and Android saw no camera. The kernel log had `error power seq type 13` and `14`, always together with a CCI timeout. The board maker added four steps to the power sequence of the 4.19 kernel, 12 to 15, for the rails that a GPIO switches (VANA, VDIG, VIO, VAF). The public driver uses 12 for another regulator and refuses 13 and 14, so the sensor stayed off and held the bus. A comparison of the sensor code of the two kernels showed three more changes that the userspace depends on, and the patch brings them too:
+
+- the calibration data is inside the S5K4H7 and the Hi-556, and the kernel has to write registers to unlock it;
+- two makers build the S5K4H7 module with the same chip ID, and the calibration data tells which one it is;
+- the CN3927E focus motor takes its position in two bytes that the kernel packs.
+
+With the patch Android lists both cameras: the S5K4H7 (Dongci module, 3264x2448) and the Hi-556 (2592x1944). The rear calibration is read, 896 bytes, and the camera service no longer restarts.
+
+### 🟩 12.6 Preview, photo and focus on both cameras
+
+The first session ended with "Error configuring session" in the app. The camera service crashed on the first frames, because CamX uses OpenCL to scale and convert the image and the KGSL test vendor did not have `libllvm-qcom.so`, the OpenCL compiler. With the library loaded from memory (a read-only overlay on `/vendor/lib64`) both cameras work: sharp preview with natural colours, photos of 3264x2448 (rear) and 2592x1944 (front), rear autofocus, and no crash of the service. The second test vendor carries the library.
+
+### 🟩 12.7 Video, and a boot with the library in the vendor
+
+After a normal boot, SELinux enforcing and no overlay, both cameras take normal photos and the rear one records 1080p video. The video encoder and decoder run on the CPU: the Qualcomm OMX components do not open on this kernel, which is not a camera problem.
+
+### 🟨 12.8 Panic in the KGSL snapshot (`kgsl/patches/0009`)
+
+The tablet rebooted by itself 27 seconds after the camera was closed. The log showed a GPU hang of the HyperOS launcher and then a page fault in `adreno_ib_find_objs()`, inside the snapshot that KGSL takes for each hang. The parser did not count the packet header, so its counter could go below zero and the read went on past the end of the buffer. The hang alone does not need a reboot. The patch fixes the count. The tablet runs with it (CI run 224) and has had no other hang, so the recovery from one is not proven yet, and the cause of the first one is open.
+
+### 🟩 12.9 Sleep
+
+10h08 off the cable with CamX: 99.3% of the time suspended, no reboot, and no wakeup from the camera. The 0.22% per hour noted then is not valid (see the note at the top).
+
+### ⬜ Open
+
+- Screen off with the camera open: the system suspended before the app closed the camera, and the sensor stayed on. `camera/patches/0006` keeps the system awake until the sensor is off; not tested on the tablet yet.
+- SELinux: the camera service is still permissive.
+- Why the GPU hung in the launcher.
+- Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
+- The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
+
+Tools (`tools/camera_qcom`): `build_vendor_camx.sh` puts the 64-bit CamX files in the KGSL test vendor, `mkboot_camx.py` makes the test boot from a CI artifact, `grava_camx.py` flashes both or goes back, `cam_confere.sh` is the first check on the tablet.
 
 ## Boot time: 6.12 against 4.19
 
@@ -211,7 +262,7 @@ Same tablet and same HyperOS 4 build, from kernel start to the end of the boot a
 
 `tools/boot/build_vendor_bootfast.sh` makes the test vendor from an existing 6.12 vendor image.
 
-Still open: about 20 s more than 4.19, half of it before zygote starts (23.0 s against 13.8 s). One page allocation failure of `kswapd0` while writing to zram at 59 s (about 2 MB free), not seen in the earlier logs: watch the next boots. 🟩 Sleep with these changes (`bootrapido_v2`): 10h08 without cable, no reboot, 0.22 %/h, the same as before.
+Still open: about 20 s more than 4.19, half of it before zygote starts (23.0 s against 13.8 s). One page allocation failure of `kswapd0` while writing to zram at 59 s (about 2 MB free), not seen in the earlier logs: watch the next boots. 🟩 Sleep with these changes (`bootrapido_v2`): 10h08 without cable, no reboot. The 0.22 %/h noted then is not valid (see the note at the top).
 
 ### Auto brightness on HyperOS
 

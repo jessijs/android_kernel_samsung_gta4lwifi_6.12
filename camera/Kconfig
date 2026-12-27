@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# gta4lwifi: Kconfig for qualcomm-linux/camera-driver, which has none. Its
+# CONFIG_SPECTRA_* options come from config/shikra-camera.mk.
+config QCOM_SPECTRA_CAMERA
+	bool "Qualcomm Spectra camera driver for the CamX userspace"
+	depends on ARCH_QCOM && ARM_SMMU
+	depends on VIDEO_DEV && MEDIA_CONTROLLER && VIDEO_V4L2_SUBDEV_API
+	depends on INTERCONNECT && PM_OPP && REGULATOR
+	select DMA_SHARED_BUFFER
+	select SYNC_FILE
+	help
+	  The camera stack that the proprietary Qualcomm HAL (CamX) talks to.
+	  It does nothing unless the device tree has a "qcom,camera_shikra"
+	  node. That device tree must not enable CAMSS and the mainline CCI,
+	  because they drive the same hardware.

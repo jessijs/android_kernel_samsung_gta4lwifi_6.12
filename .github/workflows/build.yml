@@ -23,6 +23,8 @@ env:
   KSUN_REF: v3.4.2
   # qualcomm-linux/kgsl, gfx-kernel.le.0.0 (off at boot, see configs/gta4lwifi.fragment)
   KGSL_REF: 9ae39989ab1fe8e2bbcbd5245a0dc1e353e72473
+  # qualcomm-linux/camera-driver (off unless the -camx device tree is used)
+  CAMERA_REF: 6634d6a3c2a0aba9ea6b5e77a95f908791a08524
   PAHOLE_REF: v1.30
   ARCH: arm64
   LLVM: "1"
@@ -96,7 +98,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**') }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**') }}
           restore-keys: |
             ccache-gta4lwifi-${{ env.ACK_SHA }}-
             ccache-gta4lwifi-
@@ -106,6 +108,9 @@ jobs:
 
       - name: Add KGSL (${{ env.KGSL_REF }})
         run: overlay/scripts/add_kgsl.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay" "$KGSL_REF"
+
+      - name: Add camera-driver (${{ env.CAMERA_REF }})
+        run: overlay/scripts/add_camera.sh "$GITHUB_WORKSPACE/ack" "$GITHUB_WORKSPACE/overlay" "$CAMERA_REF"
 
       - name: Add KernelSU-Next (${{ env.KSUN_REF }})
         run: |
@@ -137,7 +142,7 @@ jobs:
           ccache -z
           # KernelSU-Next includes the generated security/selinux/flask.h
           make O=out CC="ccache clang" -j"$(nproc)" security/selinux/
-          make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb 2>&1 | tee ../build.log | grep -E "error|Error|ERROR|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
+          make O=out CC="ccache clang" -j"$(nproc)" Image.gz qcom/sm6115-samsung-gta4lwifi.dtb qcom/sm6115-samsung-gta4lwifi-camx.dtb 2>&1 | tee ../build.log | grep -E "error|Error|ERROR|warning: .*gta4lwifi|^  (LD|OBJCOPY|GZIP|DTC) " || true
           if [ ! -f out/arch/arm64/boot/Image.gz ]; then
             echo "=== end of build.log ==="
             grep -v '^  [A-Z]' ../build.log | tail -n 60
@@ -150,7 +155,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**') }}-${{ github.run_id }}
+          key: ccache-gta4lwifi-${{ env.ACK_SHA }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/kgsl/**', 'overlay/camera/**') }}-${{ github.run_id }}
 
       - name: Build static busybox (k612 USB shell)
         env:
@@ -184,8 +189,14 @@ jobs:
           dtc -@ -I dts -O dtb -o dist/gta4lwifi-overlay.dtbo overlay/dts/qcom/sm6115-samsung-gta4lwifi-overlay.dts
           cp ack/out/arch/arm64/boot/Image.gz dist/
           cp ack/out/arch/arm64/boot/dts/qcom/sm6115-samsung-gta4lwifi.dtb dist/gta4lwifi.dtb
+          cp ack/out/arch/arm64/boot/dts/qcom/sm6115-samsung-gta4lwifi-camx.dtb dist/gta4lwifi-camx.dtb
           # sanity: the overlay must apply on our base dtb (the bootloader does the same)
           fdtoverlay -i dist/gta4lwifi.dtb -o /tmp/merged.dtb dist/gta4lwifi-overlay.dtbo
+          fdtoverlay -i dist/gta4lwifi-camx.dtb -o /tmp/merged-camx.dtb dist/gta4lwifi-overlay.dtbo
+          # exactly one camera stack in each device tree
+          if fdtget -l /tmp/merged.dtb /soc | grep -x qcom,camera; then exit 1; fi
+          fdtget /tmp/merged-camx.dtb /soc/qcom,camera compatible | grep -qx qcom,camera_shikra
+          if fdtget -l /tmp/merged-camx.dtb /soc | grep -E '^(camss|cci)@'; then exit 1; fi
           # the T500 ABL (old libufdt) needs target=<&label>, not target-path
           fdtget dist/gta4lwifi-overlay.dtbo /__fixups__ soc
           fdtget /tmp/merged.dtb /soc samsung,k612-phase
@@ -218,6 +229,7 @@ jobs:
             dist/gta4lwifi-6.12-odin.tar
             dist/Image.gz
             dist/gta4lwifi.dtb
+            dist/gta4lwifi-camx.dtb
             dist/kernel.config
             dist/init
             dist/busybox

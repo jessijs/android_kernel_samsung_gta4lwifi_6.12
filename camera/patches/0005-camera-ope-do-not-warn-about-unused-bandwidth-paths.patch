@@ -1,0 +1,55 @@
+From 797243e34614baaa38e3558186a151f883ba72a9 Mon Sep 17 00:00:00 2001
+From: jessijs <victorjsnogueira23@gmail.com>
+Date: Sat, 26 Dec 2026 02:42:56 +0000
+Subject: [PATCH] camera: ope: do not warn about unused bandwidth paths
+
+The number of paths is the highest index in use plus one, so the entries in
+between are empty. The code skips them, which is correct, but it warned about
+each one on every frame: 4654 lines in 3 minutes of preview.
+---
+ camera/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/camera/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c b/camera/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
+index a72f0c2c..49b6c104 100644
+--- a/camera/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
++++ b/camera/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
+@@ -870,7 +870,7 @@ static int32_t cam_ope_process_request_timer(void *priv, void *data)
+ 			CAM_AXI_PATH_DATA_OPE_START_OFFSET;
+ 
+ 		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+-			CAM_WARN(CAM_OPE,
++			CAM_DBG(CAM_OPE,
+ 				"Invalid path %d, start offset=%d, max=%d",
+ 				ctx_data->clk_info.axi_path[i]
+ 				.path_data_type,
+@@ -1553,7 +1553,7 @@ static bool cam_ope_update_bw_v2(struct cam_ope_hw_mgr *hw_mgr,
+ 		CAM_AXI_PATH_DATA_OPE_START_OFFSET;
+ 
+ 		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+-			CAM_WARN(CAM_OPE,
++			CAM_DBG(CAM_OPE,
+ 				"Invalid path %d, start offset=%d, max=%d",
+ 				ctx_data->clk_info.axi_path[i].path_data_type,
+ 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
+@@ -1590,7 +1590,7 @@ static bool cam_ope_update_bw_v2(struct cam_ope_hw_mgr *hw_mgr,
+ 			CAM_AXI_PATH_DATA_OPE_START_OFFSET;
+ 
+ 		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+-			CAM_WARN(CAM_OPE,
++			CAM_DBG(CAM_OPE,
+ 				"Invalid path %d, start offset=%d, max=%d",
+ 				ctx_data->clk_info.axi_path[i].path_data_type,
+ 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
+@@ -3039,7 +3039,7 @@ static int cam_ope_mgr_remove_bw(struct cam_ope_hw_mgr *hw_mgr, int ctx_id)
+ 		CAM_AXI_PATH_DATA_OPE_START_OFFSET;
+ 
+ 		if ((path_index < 0) || (path_index >= CAM_OPE_MAX_PER_PATH_VOTES)) {
+-			CAM_WARN(CAM_OPE,
++			CAM_DBG(CAM_OPE,
+ 				"Invalid path %d, start offset=%d, max=%d",
+ 				ctx_data->clk_info.axi_path[i].path_data_type,
+ 				CAM_AXI_PATH_DATA_OPE_START_OFFSET,
+-- 
+2.43.0
+

@@ -202,6 +202,10 @@ CONFIG_NVMEM_SPMI_SDAM=y
 
 # Phase 6B: PMI632 SMB5 charger/battery status (read-only)
 CONFIG_CHARGER_PMI632_LITE=y
+# CellWise CW2017 fuel gauge (read-only): battery level that survives reboots
+CONFIG_FUEL_GAUGE_CW2017_LITE=y
+# its I2C controller (QUP SE2) works only through GPI DMA
+CONFIG_QCOM_GPI_DMA=y
 
 # Phase 6: PM6125 RTC (read-only, offset kept by time_daemon)
 CONFIG_RTC_DRV_PM8XXX=y
@@ -272,6 +276,10 @@ CONFIG_VIDEO_S5K4H7=y
 CONFIG_VIDEO_DW9714=y
 # Phase 9.4: front camera Hynix Hi-556 (OF match in patch 0016)
 CONFIG_VIDEO_HI556=y
+# Qualcomm Spectra camera driver, for the vendor's CamX (camera/, added by
+# scripts/add_camera.sh). It does nothing unless the device tree has the
+# qcom,camera node, which only sm6115-samsung-gta4lwifi-camx.dtb does
+CONFIG_QCOM_SPECTRA_CAMERA=y
 # Phase 10: bigger kernel log (2 MiB) so rare boot/sleep failures are not
 # overwritten in the first 30 s of boot
 CONFIG_LOG_BUF_SHIFT=21
