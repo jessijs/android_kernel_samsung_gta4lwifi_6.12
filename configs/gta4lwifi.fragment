@@ -308,3 +308,7 @@ CONFIG_QCOM_KGSL=y
 # BTF: the timeInState and dmabufIter BPF programs of Android 17 need it.
 # gki_defconfig has it, but it drops out when pahole is not installed
 CONFIG_DEBUG_INFO_BTF=y
+
+# System power collapse in suspend: MPM wakeups, and who blocks vlow/vmin
+CONFIG_QCOM_MPM=y
+CONFIG_QCOM_RPM_MASTER_STATS=y
