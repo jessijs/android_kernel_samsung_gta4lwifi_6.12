@@ -1,0 +1,513 @@
+Subject: [PATCH] ASoC: qcom: release the LPASS votes when the sound is idle
+
+The ADSP answers a core vote with a handle, and the vote is only released
+when that handle is sent back. q6afe never stored it. The LPASS macros and
+the LPI pin controller also kept their votes from probe on.
+
+Store the handle, and drop the votes in runtime suspend.
+---
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+index 5890e65..eb57c4a 100644
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+@@ -10,6 +10,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/seq_file.h>
+ 
+ #include <linux/pinctrl/pinconf-generic.h>
+@@ -52,6 +53,22 @@ static int lpi_gpio_write(struct lpi_pinctrl *state, unsigned int pin,
+ 	return 0;
+ }
+ 
++/*
++ * gta4lwifi: the clocks are votes sent to the ADSP, which cannot sleep while
++ * they are held. The pins keep their setup without them, only the registers
++ * need them.
++ */
++static int lpi_pinctrl_get(struct lpi_pinctrl *pctrl)
++{
++	return pm_runtime_resume_and_get(pctrl->dev);
++}
++
++static void lpi_pinctrl_put(struct lpi_pinctrl *pctrl)
++{
++	pm_runtime_mark_last_busy(pctrl->dev);
++	pm_runtime_put_autosuspend(pctrl->dev);
++}
++
+ static const struct pinctrl_ops lpi_gpio_pinctrl_ops = {
+ 	.get_groups_count	= pinctrl_generic_get_group_count,
+ 	.get_group_name		= pinctrl_generic_get_group_name,
+@@ -94,7 +111,7 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
+ 	struct lpi_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
+ 	const struct lpi_pingroup *g = &pctrl->data->groups[group];
+ 	u32 val;
+-	int i, pin = g->pin;
++	int i, ret, pin = g->pin;
+ 
+ 	for (i = 0; i < g->nfuncs; i++) {
+ 		if (g->funcs[i] == function)
+@@ -104,6 +121,10 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
+ 	if (WARN_ON(i == g->nfuncs))
+ 		return -EINVAL;
+ 
++	ret = lpi_pinctrl_get(pctrl);
++	if (ret)
++		return ret;
++
+ 	mutex_lock(&pctrl->lock);
+ 	val = lpi_gpio_read(pctrl, pin, LPI_GPIO_CFG_REG);
+ 
+@@ -131,6 +152,7 @@ static int lpi_gpio_set_mux(struct pinctrl_dev *pctldev, unsigned int function,
+ 	u32p_replace_bits(&val, i, LPI_GPIO_FUNCTION_MASK);
+ 	lpi_gpio_write(pctrl, pin, LPI_GPIO_CFG_REG, val);
+ 	mutex_unlock(&pctrl->lock);
++	lpi_pinctrl_put(pctrl);
+ 
+ 	return 0;
+ }
+@@ -151,8 +173,13 @@ static int lpi_config_get(struct pinctrl_dev *pctldev,
+ 	int is_out;
+ 	int pull;
+ 	u32 ctl_reg;
++	int ret;
+ 
++	ret = lpi_pinctrl_get(state);
++	if (ret)
++		return ret;
+ 	ctl_reg = lpi_gpio_read(state, pin, LPI_GPIO_CFG_REG);
++	lpi_pinctrl_put(state);
+ 	is_out = ctl_reg & LPI_GPIO_OE_MASK;
+ 	pull = FIELD_GET(LPI_GPIO_PULL_MASK, ctl_reg);
+ 
+@@ -192,7 +219,7 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
+ {
+ 	unsigned long sval;
+ 	void __iomem *reg;
+-	int slew_offset;
++	int slew_offset, ret;
+ 
+ 	if (slew > LPI_SLEW_RATE_MAX) {
+ 		dev_err(pctrl->dev, "invalid slew rate %u for pin: %d\n",
+@@ -209,6 +236,10 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
+ 	else
+ 		reg = pctrl->slew_base + LPI_SLEW_RATE_CTL_REG;
+ 
++	ret = lpi_pinctrl_get(pctrl);
++	if (ret)
++		return ret;
++
+ 	mutex_lock(&pctrl->lock);
+ 
+ 	sval = ioread32(reg);
+@@ -217,6 +248,7 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
+ 	iowrite32(sval, reg);
+ 
+ 	mutex_unlock(&pctrl->lock);
++	lpi_pinctrl_put(pctrl);
+ 
+ 	return 0;
+ }
+@@ -269,6 +301,10 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
+ 		}
+ 	}
+ 
++	ret = lpi_pinctrl_get(pctrl);
++	if (ret)
++		return ret;
++
+ 	/*
+ 	 * As per Hardware Programming Guide, when configuring pin as output,
+ 	 * set the pin value before setting output-enable (OE).
+@@ -288,6 +324,7 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int group,
+ 
+ 	lpi_gpio_write(pctrl, group, LPI_GPIO_CFG_REG, val);
+ 	mutex_unlock(&pctrl->lock);
++	lpi_pinctrl_put(pctrl);
+ 
+ 	return 0;
+ }
+@@ -338,9 +375,17 @@ static int lpi_gpio_direction_output(struct gpio_chip *chip,
+ static int lpi_gpio_get(struct gpio_chip *chip, unsigned int pin)
+ {
+ 	struct lpi_pinctrl *state = gpiochip_get_data(chip);
++	int ret;
+ 
+-	return lpi_gpio_read(state, pin, LPI_GPIO_VALUE_REG) &
++	ret = lpi_pinctrl_get(state);
++	if (ret)
++		return ret;
++
++	ret = lpi_gpio_read(state, pin, LPI_GPIO_VALUE_REG) &
+ 		LPI_GPIO_VALUE_IN_MASK;
++	lpi_pinctrl_put(state);
++
++	return ret;
+ }
+ 
+ static void lpi_gpio_set(struct gpio_chip *chip, unsigned int pin, int value)
+@@ -383,7 +428,10 @@ static void lpi_gpio_dbg_show_one(struct seq_file *s,
+ 
+ 	pctldev = pctldev ? : state->ctrl;
+ 	pindesc = pctldev->desc->pins[offset];
++	if (lpi_pinctrl_get(state))
++		return;
+ 	ctl_reg = lpi_gpio_read(state, offset, LPI_GPIO_CFG_REG);
++	lpi_pinctrl_put(state);
+ 	is_out = ctl_reg & LPI_GPIO_OE_MASK;
+ 
+ 	func = FIELD_GET(LPI_GPIO_FUNCTION_MASK, ctl_reg);
+@@ -443,6 +491,33 @@ err_pinctrl:
+ 	return ret;
+ }
+ 
++int lpi_pinctrl_runtime_suspend(struct device *dev)
++{
++	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
++
++	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(lpi_pinctrl_runtime_suspend);
++
++int lpi_pinctrl_runtime_resume(struct device *dev)
++{
++	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
++
++	return clk_bulk_prepare_enable(MAX_LPI_NUM_CLKS, pctrl->clks);
++}
++EXPORT_SYMBOL_GPL(lpi_pinctrl_runtime_resume);
++
++/* called with a usage count held and the clocks on */
++static void lpi_pinctrl_pm_off(struct device *dev)
++{
++	pm_runtime_disable(dev);
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_set_suspended(dev);
++	pm_runtime_put_noidle(dev);
++}
++
+ int lpi_pinctrl_probe(struct platform_device *pdev)
+ {
+ 	const struct lpi_pinctrl_variant_data *data;
+@@ -513,6 +588,12 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 
+ 	mutex_init(&pctrl->lock);
+ 
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_get_noresume(dev);
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
+ 	pctrl->ctrl = devm_pinctrl_register(dev, &pctrl->desc, pctrl);
+ 	if (IS_ERR(pctrl->ctrl)) {
+ 		ret = PTR_ERR(pctrl->ctrl);
+@@ -530,9 +611,12 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 		goto err_pinctrl;
+ 	}
+ 
++	lpi_pinctrl_put(pctrl);
++
+ 	return 0;
+ 
+ err_pinctrl:
++	lpi_pinctrl_pm_off(dev);
+ 	mutex_destroy(&pctrl->lock);
+ 	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
+ 
+@@ -545,6 +629,8 @@ void lpi_pinctrl_remove(struct platform_device *pdev)
+ 	struct lpi_pinctrl *pctrl = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	pm_runtime_get_sync(&pdev->dev);
++	lpi_pinctrl_pm_off(&pdev->dev);
+ 	mutex_destroy(&pctrl->lock);
+ 	clk_bulk_disable_unprepare(MAX_LPI_NUM_CLKS, pctrl->clks);
+ 
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
+index a9b2f65..e17b766 100644
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
+@@ -88,6 +88,8 @@ struct lpi_pinctrl_variant_data {
+ };
+ 
+ int lpi_pinctrl_probe(struct platform_device *pdev);
++int lpi_pinctrl_runtime_suspend(struct device *dev);
++int lpi_pinctrl_runtime_resume(struct device *dev);
+ void lpi_pinctrl_remove(struct platform_device *pdev);
+ 
+ #endif /*__PINCTRL_LPASS_LPI_H__*/
+diff --git a/drivers/pinctrl/qcom/pinctrl-sm6115-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-sm6115-lpass-lpi.c
+index 316d6fc..4702b80 100644
+--- a/drivers/pinctrl/qcom/pinctrl-sm6115-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-sm6115-lpass-lpi.c
+@@ -7,6 +7,7 @@
+ #include <linux/gpio/driver.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ 
+ #include "pinctrl-lpass-lpi.h"
+ 
+@@ -141,10 +142,15 @@ static const struct of_device_id lpi_pinctrl_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, lpi_pinctrl_of_match);
+ 
++static const struct dev_pm_ops lpi_pinctrl_pm_ops = {
++	RUNTIME_PM_OPS(lpi_pinctrl_runtime_suspend, lpi_pinctrl_runtime_resume, NULL)
++};
++
+ static struct platform_driver lpi_pinctrl_driver = {
+ 	.driver = {
+ 		.name = "qcom-sm6115-lpass-lpi-pinctrl",
+ 		.of_match_table = lpi_pinctrl_of_match,
++		.pm = pm_ptr(&lpi_pinctrl_pm_ops),
+ 	},
+ 	.probe = lpi_pinctrl_probe,
+ 	.remove_new = lpi_pinctrl_remove,
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index 10e504a..57b5e82 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3935,6 +3935,11 @@ static void rx_macro_remove(struct platform_device *pdev)
+ {
+ 	struct rx_macro *rx = dev_get_drvdata(&pdev->dev);
+ 
++	pm_runtime_get_sync(&pdev->dev);
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
++	pm_runtime_put_noidle(&pdev->dev);
++
+ 	clk_disable_unprepare(rx->mclk);
+ 	clk_disable_unprepare(rx->npl);
+ 	clk_disable_unprepare(rx->fsgen);
+@@ -3976,6 +3981,9 @@ static int __maybe_unused rx_macro_runtime_suspend(struct device *dev)
+ 	clk_disable_unprepare(rx->fsgen);
+ 	clk_disable_unprepare(rx->npl);
+ 	clk_disable_unprepare(rx->mclk);
++	/* gta4lwifi: with these votes held the ADSP never sleeps */
++	clk_disable_unprepare(rx->dcodec);
++	clk_disable_unprepare(rx->macro);
+ 
+ 	return 0;
+ }
+@@ -3985,10 +3993,22 @@ static int __maybe_unused rx_macro_runtime_resume(struct device *dev)
+ 	struct rx_macro *rx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	ret = clk_prepare_enable(rx->macro);
++	if (ret) {
++		dev_err(dev, "unable to vote for the macro block\n");
++		return ret;
++	}
++
++	ret = clk_prepare_enable(rx->dcodec);
++	if (ret) {
++		dev_err(dev, "unable to vote for the dcodec block\n");
++		goto err_dcodec;
++	}
++
+ 	ret = clk_prepare_enable(rx->mclk);
+ 	if (ret) {
+ 		dev_err(dev, "unable to prepare mclk\n");
+-		return ret;
++		goto err_mclk;
+ 	}
+ 
+ 	ret = clk_prepare_enable(rx->npl);
+@@ -4010,6 +4030,10 @@ err_fsgen:
+ 	clk_disable_unprepare(rx->npl);
+ err_npl:
+ 	clk_disable_unprepare(rx->mclk);
++err_mclk:
++	clk_disable_unprepare(rx->dcodec);
++err_dcodec:
++	clk_disable_unprepare(rx->macro);
+ 
+ 	return ret;
+ }
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index ae1a3be..f606a1f 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -2391,6 +2391,11 @@ static void tx_macro_remove(struct platform_device *pdev)
+ {
+ 	struct tx_macro *tx = dev_get_drvdata(&pdev->dev);
+ 
++	pm_runtime_get_sync(&pdev->dev);
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
++	pm_runtime_put_noidle(&pdev->dev);
++
+ 	clk_disable_unprepare(tx->macro);
+ 	clk_disable_unprepare(tx->dcodec);
+ 	clk_disable_unprepare(tx->mclk);
+@@ -2410,6 +2415,9 @@ static int __maybe_unused tx_macro_runtime_suspend(struct device *dev)
+ 	clk_disable_unprepare(tx->fsgen);
+ 	clk_disable_unprepare(tx->npl);
+ 	clk_disable_unprepare(tx->mclk);
++	/* gta4lwifi: with these votes held the ADSP never sleeps */
++	clk_disable_unprepare(tx->dcodec);
++	clk_disable_unprepare(tx->macro);
+ 
+ 	return 0;
+ }
+@@ -2419,10 +2427,22 @@ static int __maybe_unused tx_macro_runtime_resume(struct device *dev)
+ 	struct tx_macro *tx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	ret = clk_prepare_enable(tx->macro);
++	if (ret) {
++		dev_err(dev, "unable to vote for the macro block\n");
++		return ret;
++	}
++
++	ret = clk_prepare_enable(tx->dcodec);
++	if (ret) {
++		dev_err(dev, "unable to vote for the dcodec block\n");
++		goto err_dcodec;
++	}
++
+ 	ret = clk_prepare_enable(tx->mclk);
+ 	if (ret) {
+ 		dev_err(dev, "unable to prepare mclk\n");
+-		return ret;
++		goto err_mclk;
+ 	}
+ 
+ 	ret = clk_prepare_enable(tx->npl);
+@@ -2445,6 +2465,10 @@ err_fsgen:
+ 	clk_disable_unprepare(tx->npl);
+ err_npl:
+ 	clk_disable_unprepare(tx->mclk);
++err_mclk:
++	clk_disable_unprepare(tx->dcodec);
++err_dcodec:
++	clk_disable_unprepare(tx->macro);
+ 
+ 	return ret;
+ }
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+index 96f6b0b..4b21a0f 100644
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -1674,6 +1674,11 @@ static void va_macro_remove(struct platform_device *pdev)
+ {
+ 	struct va_macro *va = dev_get_drvdata(&pdev->dev);
+ 
++	pm_runtime_get_sync(&pdev->dev);
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
++	pm_runtime_put_noidle(&pdev->dev);
++
+ 	if (va->has_npl_clk)
+ 		clk_disable_unprepare(va->npl);
+ 
+@@ -1695,6 +1700,9 @@ static int __maybe_unused va_macro_runtime_suspend(struct device *dev)
+ 		clk_disable_unprepare(va->npl);
+ 
+ 	clk_disable_unprepare(va->mclk);
++	/* gta4lwifi: with these votes held the ADSP never sleeps */
++	clk_disable_unprepare(va->dcodec);
++	clk_disable_unprepare(va->macro);
+ 
+ 	return 0;
+ }
+@@ -1704,18 +1712,29 @@ static int __maybe_unused va_macro_runtime_resume(struct device *dev)
+ 	struct va_macro *va = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	ret = clk_prepare_enable(va->macro);
++	if (ret) {
++		dev_err(va->dev, "unable to vote for the macro block\n");
++		return ret;
++	}
++
++	ret = clk_prepare_enable(va->dcodec);
++	if (ret) {
++		dev_err(va->dev, "unable to vote for the dcodec block\n");
++		goto err_dcodec;
++	}
++
+ 	ret = clk_prepare_enable(va->mclk);
+ 	if (ret) {
+ 		dev_err(va->dev, "unable to prepare mclk\n");
+-		return ret;
++		goto err_mclk;
+ 	}
+ 
+ 	if (va->has_npl_clk) {
+ 		ret = clk_prepare_enable(va->npl);
+ 		if (ret) {
+-			clk_disable_unprepare(va->mclk);
+ 			dev_err(va->dev, "unable to prepare npl\n");
+-			return ret;
++			goto err_npl;
+ 		}
+ 	}
+ 
+@@ -1723,6 +1742,15 @@ static int __maybe_unused va_macro_runtime_resume(struct device *dev)
+ 	regcache_sync(va->regmap);
+ 
+ 	return 0;
++
++err_npl:
++	clk_disable_unprepare(va->mclk);
++err_mclk:
++	clk_disable_unprepare(va->dcodec);
++err_dcodec:
++	clk_disable_unprepare(va->macro);
++
++	return ret;
+ }
+ 
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index ae860e2..c5d5505 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -367,6 +367,7 @@
+ #define AFE_CLK_TOKEN		1024
+ 
+ struct q6afe {
++	u32 hw_vote_handle;
+ 	struct apr_device *apr;
+ 	struct device *dev;
+ 	struct q6core_svc_api_info ainfo;
+@@ -902,6 +903,8 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 				wake_up(&afe->wait);
+ 			}
+ 			break;
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
++			break;
+ 		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+ 			/*
+ 			 * gta4lwifi: a refused vote is answered here, not with
+@@ -921,8 +924,10 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 	}
+ 		break;
+ 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
++		/* gta4lwifi: the payload is the handle that releases the vote */
++		afe->hw_vote_handle = *(u32 *)data->payload;
++		afe->result.status = 0;
+ 		afe->result.opcode = hdr->opcode;
+-		afe->result.status = res->status;
+ 		wake_up(&afe->wait);
+ 		break;
+ 	default:
+@@ -1749,7 +1754,9 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
+ 		ret = -ETIMEDOUT;
+ 	if (ret)
+ 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
+-	else if (i)
++	else
++		*client_handle = afe->hw_vote_handle;
++	if (!ret && i)
+ 		dev_info(afe->dev, "vote (%d) accepted after %d retries\n",
+ 			 hw_block_id, i);
+ 
