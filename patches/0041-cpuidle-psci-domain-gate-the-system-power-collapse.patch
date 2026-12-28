@@ -1,0 +1,53 @@
+Subject: [PATCH] cpuidle: psci: domain: gate the system power collapse
+
+The level above the clusters is what lets the RPM shut the SoC down, and it is
+also where the tablet resets. Keep it in the device tree but off by default:
+cpuidle_psci_domain.system_pc=1 allows it at run time, so a failed test comes
+back in the safe state. Only enter it in s2idle, never from runtime idle.
+---
+diff --git a/drivers/cpuidle/cpuidle-psci-domain.c b/drivers/cpuidle/cpuidle-psci-domain.c
+index 146f970..c0ef0c0 100644
+--- a/drivers/cpuidle/cpuidle-psci-domain.c
++++ b/drivers/cpuidle/cpuidle-psci-domain.c
+@@ -12,12 +12,14 @@
+ #include <linux/cpu.h>
+ #include <linux/device.h>
+ #include <linux/kernel.h>
++#include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/psci.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
++#include <linux/suspend.h>
+ 
+ #include "cpuidle-psci.h"
+ #include "dt_idle_genpd.h"
+@@ -30,6 +32,15 @@ struct psci_pd_provider {
+ static LIST_HEAD(psci_pd_providers);
+ static bool psci_pd_allow_domain_state;
+ 
++/*
++ * The level above the clusters, "power-domain-system" in the device tree. Off
++ * by default; while it is off the clusters still power down. It is only entered
++ * in s2idle, because the MPM is not given a timer wakeup.
++ */
++static bool psci_system_pc;
++module_param_named(system_pc, psci_system_pc, bool, 0644);
++MODULE_PARM_DESC(system_pc, "Allow the system power collapse in s2idle");
++
+ static int psci_pd_power_off(struct generic_pm_domain *pd)
+ {
+ 	struct genpd_power_state *state = &pd->states[pd->state_idx];
+@@ -41,6 +52,10 @@ static int psci_pd_power_off(struct generic_pm_domain *pd)
+ 	if (!psci_pd_allow_domain_state)
+ 		return -EBUSY;
+ 
++	if (!strcmp(pd->name, "power-domain-system") &&
++	    (!READ_ONCE(psci_system_pc) || !idle_should_enter_s2idle()))
++		return -EBUSY;
++
+ 	/* OSI mode is enabled, set the corresponding domain state. */
+ 	pd_state = state->data;
+ 	psci_set_domain_state(*pd_state);

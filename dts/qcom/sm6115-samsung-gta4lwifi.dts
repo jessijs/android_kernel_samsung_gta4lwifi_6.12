@@ -1784,11 +1784,38 @@
 };
 
 /*
- * The CPU hierarchy stops at the two clusters, as in sm6115.dtsi. A "system-pc"
- * level above them (0x42000343, with the MPM as parent) was tried: it held while
- * the ADSP never slept, but once the ADSP sleeps too (so the RPM can likely go all
- * the way down) the tablet resets on suspend. Leave it out until that path works.
+ * System power collapse in suspend. sm6115.dtsi stops at the two clusters; the
+ * stock lpm-levels have a "system-pc" level above them (mode 0x3 << 8,
+ * notify-rpm). Compose it the same way and let the MPM wake the SoC.
+ *
+ * With the ADSP asleep too, this level reset the tablet on suspend, so patch
+ * 0041 keeps it off unless cpuidle_psci_domain.system_pc is set.
  */
+&{/cpus/domain-idle-states} {
+	SYSTEM_SLEEP_0: system-sleep-0 {
+		compatible = "domain-idle-state";
+		arm,psci-suspend-param = <0x42000343>;
+		entry-latency-us = <10831>;
+		exit-latency-us = <4506>;
+		min-residency-us = <10000000>;
+	};
+};
+
+&{/psci} {
+	SYSTEM_PD: power-domain-system {
+		#power-domain-cells = <0>;
+		power-domains = <&mpm>;
+		domain-idle-states = <&SYSTEM_SLEEP_0>;
+	};
+};
+
+&CLUSTER_0_PD {
+	power-domains = <&SYSTEM_PD>;
+};
+
+&CLUSTER_1_PD {
+	power-domains = <&SYSTEM_PD>;
+};
 
 &{/} {
 	/* pins from the stock qcom-mpm-bengal.c (GIC hwirq - 32) */

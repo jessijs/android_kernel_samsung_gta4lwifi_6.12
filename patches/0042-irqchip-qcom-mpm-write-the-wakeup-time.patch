@@ -1,0 +1,46 @@
+Subject: [PATCH] irqchip: qcom-mpm: write the wakeup time before system sleep
+
+4.19 writes the next timer wakeup into the vMPM before each system sleep. This
+driver leaves it at 0, a time in the past. The APSS only gets here in s2idle,
+with the timers stopped and the RTC as the wakeup: write "never", as 4.19 does
+when no wakeup is set. irq_qcom_mpm.timer=0 leaves it out.
+---
+diff --git a/drivers/irqchip/irq-qcom-mpm.c b/drivers/irqchip/irq-qcom-mpm.c
+index 6840415..5384e9f 100644
+--- a/drivers/irqchip/irq-qcom-mpm.c
++++ b/drivers/irqchip/irq-qcom-mpm.c
+@@ -12,6 +12,7 @@
+ #include <linux/irqchip.h>
+ #include <linux/irqdomain.h>
+ #include <linux/mailbox_client.h>
++#include <linux/moduleparam.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+@@ -292,12 +293,26 @@ static irqreturn_t qcom_mpm_handler(int irq, void *dev_id)
+ 	return ret;
+ }
+ 
++/*
++ * The first two words of the vMPM are the time of the next timer wakeup. 4.19
++ * writes it before each sleep; left at 0 it is in the past. The APSS only
++ * sleeps this deep in s2idle, where the RTC does the wakeup: write "never".
++ */
++static bool mpm_timer = true;
++module_param_named(timer, mpm_timer, bool, 0644);
++MODULE_PARM_DESC(timer, "Write the vMPM wakeup time before the system sleeps");
++
+ static int mpm_pd_power_off(struct generic_pm_domain *genpd)
+ {
+ 	struct qcom_mpm_priv *priv = container_of(genpd, struct qcom_mpm_priv,
+ 						  genpd);
+ 	int i, ret;
+ 
++	if (mpm_timer) {
++		writel_relaxed(~0U, priv->base);
++		writel_relaxed(~0U, priv->base + 4);
++	}
++
+ 	for (i = 0; i < priv->reg_stride; i++)
+ 		qcom_mpm_write(priv, MPM_REG_STATUS, i, 0);
+ 
