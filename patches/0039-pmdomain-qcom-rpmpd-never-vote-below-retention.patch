@@ -1,17 +1,17 @@
-Subject: [PATCH] pmdomain: qcom: rpmpd: never vote below RETENTION on gta4lwifi
+Subject: [PATCH] pmdomain: qcom: rpmpd: never vote CX and MX below RETENTION
 
 The 4.19 rail regulators never ask for less than RETENTION. rpmpd asks for 0,
 and disables the rail when its last consumer goes away. That is harmless while
 another master is awake, but with the ADSP asleep too the RPM may turn CX and MX
-off, and the tablet resets on suspend. Keep CX, MX and the LPI rails enabled and
-at RETENTION or above, in the active and sleep sets.
+off, and the tablet resets on suspend. Keep CX and MX enabled and at RETENTION
+or above, in the active and sleep sets. (Suspected cause, not proven yet.)
 
-qcom_rpmpd "floor" changes the level at run time, 0 = as before.
-
-Suspected cause, not proven yet.
+rpmpd.floor changes the level at run time, 0 = as before. rpmpd.lpi_floor does
+the same for the LPI rails and is 0: with a floor on all the rails the ADSP
+never slept.
 ---
 diff --git a/drivers/pmdomain/qcom/rpmpd.c b/drivers/pmdomain/qcom/rpmpd.c
-index 7a62c4c..202b6e2 100644
+index 7a62c4c..774c7d1 100644
 --- a/drivers/pmdomain/qcom/rpmpd.c
 +++ b/drivers/pmdomain/qcom/rpmpd.c
 @@ -6,6 +6,7 @@
@@ -26,79 +26,93 @@ index 7a62c4c..202b6e2 100644
  	struct rpmpd *peer;
  	const bool active_only;
  	unsigned int corner;
-+	/* never vote below rpmpd_floor, and never disable the rail */
-+	bool has_floor;
++	/* never vote below *floor nor disable the rail; NULL or 0 = no floor */
++	const unsigned int *floor;
  	bool enabled;
  	const int res_type;
  	const int res_id;
-@@ -70,6 +73,14 @@ struct rpmpd_desc {
+@@ -70,6 +73,16 @@ struct rpmpd_desc {
  
  static DEFINE_MUTEX(rpmpd_lock);
  
 +/*
-+ * Lowest level voted on the rails with has_floor, in both sets. The 4.19
-+ * regulators never go below RETENTION; a vote of 0 lets the RPM turn the rail
-+ * off once every other master sleeps. 0 = no floor.
++ * Lowest level voted on CX and MX, in both sets. The 4.19 regulators never go
++ * below RETENTION; a vote of 0 lets the RPM turn the rail off once every other
++ * master sleeps. The LPI rails have no floor by default: with one, the ADSP
++ * never went to sleep. 0 = no floor.
 + */
 +static unsigned int rpmpd_floor = RPM_SMD_LEVEL_RETENTION;
++static unsigned int rpmpd_lpi_floor;
 +static const struct rpmpd_desc *rpmpd_synced_desc;
 +
  /* CX */
  static struct rpmpd cx_rwcx0_lvl_ao;
  static struct rpmpd cx_rwcx0_lvl = {
-@@ -78,6 +89,7 @@ static struct rpmpd cx_rwcx0_lvl = {
+@@ -78,6 +91,7 @@ static struct rpmpd cx_rwcx0_lvl = {
  	.res_type = RPMPD_RWCX,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_floor,
  };
  
  static struct rpmpd cx_rwcx0_lvl_ao = {
-@@ -87,6 +99,7 @@ static struct rpmpd cx_rwcx0_lvl_ao = {
+@@ -87,6 +101,7 @@ static struct rpmpd cx_rwcx0_lvl_ao = {
  	.res_type = RPMPD_RWCX,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_floor,
  };
  
  static struct rpmpd cx_s1a_corner_ao;
-@@ -416,6 +429,7 @@ static struct rpmpd mx_rwmx0_lvl = {
+@@ -416,6 +431,7 @@ static struct rpmpd mx_rwmx0_lvl = {
  	.res_type = RPMPD_RWMX,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_floor,
  };
  
  static struct rpmpd mx_rwmx0_lvl_ao = {
-@@ -425,6 +439,7 @@ static struct rpmpd mx_rwmx0_lvl_ao = {
+@@ -425,6 +441,7 @@ static struct rpmpd mx_rwmx0_lvl_ao = {
  	.res_type = RPMPD_RWMX,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_floor,
  };
  
  static struct rpmpd mx_s6a_lvl_ao;
-@@ -534,6 +549,7 @@ static struct rpmpd lpi_cx_rwlc0_lvl = {
+@@ -534,6 +551,7 @@ static struct rpmpd lpi_cx_rwlc0_lvl = {
  	.res_type = RPMPD_RWLC,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_lpi_floor,
  };
  
  static struct rpmpd lpi_cx_rwlc0_vfl = {
-@@ -549,6 +565,7 @@ static struct rpmpd lpi_mx_rwlm0_lvl = {
+@@ -549,6 +567,7 @@ static struct rpmpd lpi_mx_rwlm0_lvl = {
  	.res_type = RPMPD_RWLM,
  	.res_id = 0,
  	.key = KEY_LEVEL,
-+	.has_floor = true,
++	.floor = &rpmpd_lpi_floor,
  };
  
  static struct rpmpd lpi_mx_rwlm0_vfl = {
-@@ -998,11 +1015,12 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
+@@ -991,6 +1010,11 @@ static void to_active_sleep(struct rpmpd *pd, unsigned int corner,
+ 		*sleep = *active;
+ }
+ 
++static unsigned int rpmpd_get_floor(struct rpmpd *pd)
++{
++	return pd->floor ? *pd->floor : 0;
++}
++
+ static int rpmpd_aggregate_corner(struct rpmpd *pd)
+ {
+ 	int ret;
+@@ -998,11 +1022,12 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
  	unsigned int active_corner, sleep_corner;
  	unsigned int this_active_corner = 0, this_sleep_corner = 0;
  	unsigned int peer_active_corner = 0, peer_sleep_corner = 0;
-+	bool floor = pd->has_floor && rpmpd_floor;
++	unsigned int floor = rpmpd_get_floor(pd);
  
  	/* Clamp to the highest corner/level if sync_state isn't done yet */
  	if (!pd->state_synced)
@@ -108,30 +122,28 @@ index 7a62c4c..202b6e2 100644
  		to_active_sleep(pd, pd->corner, &this_active_corner, &this_sleep_corner);
  
  	if (peer && peer->enabled)
-@@ -1010,12 +1028,16 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
+@@ -1010,12 +1035,14 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
  				&peer_sleep_corner);
  
  	active_corner = max(this_active_corner, peer_active_corner);
-+	if (floor)
-+		active_corner = max(active_corner, rpmpd_floor);
++	active_corner = max(active_corner, floor);
  
  	ret = rpmpd_send_corner(pd, QCOM_SMD_RPM_ACTIVE_STATE, active_corner);
  	if (ret)
  		return ret;
  
  	sleep_corner = max(this_sleep_corner, peer_sleep_corner);
-+	if (floor)
-+		sleep_corner = max(sleep_corner, rpmpd_floor);
++	sleep_corner = max(sleep_corner, floor);
  
  	return rpmpd_send_corner(pd, QCOM_SMD_RPM_SLEEP_STATE, sleep_corner);
  }
-@@ -1046,9 +1068,17 @@ static int rpmpd_power_off(struct generic_pm_domain *domain)
+@@ -1046,9 +1073,17 @@ static int rpmpd_power_off(struct generic_pm_domain *domain)
  
  	mutex_lock(&rpmpd_lock);
  
 -	ret = rpmpd_send_enable(pd, false);
 -	if (!ret)
-+	if (pd->has_floor && rpmpd_floor) {
++	if (rpmpd_get_floor(pd)) {
 +		/* stay enabled, drop to the floor */
  		pd->enabled = false;
 +		ret = rpmpd_aggregate_corner(pd);
@@ -145,17 +157,21 @@ index 7a62c4c..202b6e2 100644
  
  	mutex_unlock(&rpmpd_lock);
  
-@@ -1136,6 +1166,57 @@ static int rpmpd_probe(struct platform_device *pdev)
+@@ -1136,6 +1171,63 @@ static int rpmpd_probe(struct platform_device *pdev)
  	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
  }
  
-+/* Enable a rail that has a floor and send its votes again. */
++/*
++ * Enable a rail that has a floor and send its votes again. Without a floor,
++ * disable an unused rail first: level 0 on an enabled MX resets the tablet.
++ */
 +static int rpmpd_apply_floor(struct rpmpd *pd)
 +{
++	bool used = pd->enabled || (pd->peer && pd->peer->enabled);
 +	int ret;
 +
-+	if (pd->has_floor && rpmpd_floor && !pd->enabled) {
-+		ret = rpmpd_send_enable(pd, true);
++	if (pd->floor && !used) {
++		ret = rpmpd_send_enable(pd, rpmpd_get_floor(pd) != 0);
 +		if (ret)
 +			return ret;
 +	}
@@ -176,14 +192,14 @@ index 7a62c4c..202b6e2 100644
 +
 +	guard(mutex)(&rpmpd_lock);
 +
-+	rpmpd_floor = floor;
++	*(unsigned int *)kp->arg = floor;
 +	if (!rpmpd_synced_desc)
 +		return 0;
 +
 +	for (i = 0; i < rpmpd_synced_desc->num_pds; i++) {
 +		struct rpmpd *pd = rpmpd_synced_desc->rpmpds[i];
 +
-+		if (!pd || !pd->has_floor)
++		if (!pd || pd->floor != kp->arg)
 +			continue;
 +		ret = rpmpd_apply_floor(pd);
 +		if (ret)
@@ -198,12 +214,14 @@ index 7a62c4c..202b6e2 100644
 +	.get = param_get_uint,
 +};
 +module_param_cb(floor, &rpmpd_floor_ops, &rpmpd_floor, 0644);
-+MODULE_PARM_DESC(floor, "Lowest level voted on CX, MX and the LPI rails");
++MODULE_PARM_DESC(floor, "Lowest level voted on CX and MX");
++module_param_cb(lpi_floor, &rpmpd_floor_ops, &rpmpd_lpi_floor, 0644);
++MODULE_PARM_DESC(lpi_floor, "Lowest level voted on the LPI CX and MX rails");
 +
  static void rpmpd_sync_state(struct device *dev)
  {
  	const struct rpmpd_desc *desc = of_device_get_match_data(dev);
-@@ -1155,10 +1236,11 @@ static void rpmpd_sync_state(struct device *dev)
+@@ -1155,10 +1247,11 @@ static void rpmpd_sync_state(struct device *dev)
  		if (!pd->enabled)
  			pd->corner = 0;
  
