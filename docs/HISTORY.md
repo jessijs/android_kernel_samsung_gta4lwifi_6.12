@@ -1,6 +1,6 @@
 # Bring-up history
 
-**Status (2026-12-27):** 🟩 Phases 1 to 10 · 🟨 Phase 11 (KGSL) · 🟨 HyperOS 4 on this kernel, see [HYPEROS4.md](HYPEROS4.md)
+**Status (2026-12-27):** 🟩 Phases 1 to 13 · 🟨 Phase 14 (HyperOS 4) · 🟨 Phase 15 (deep sleep) · ⬜ Phase 16 (final package). For phases 13 to 16 see [HYPEROS4.md](HYPEROS4.md)
 
 **Sleep figures:** every drain in % per hour or mA measured in suspend before 2026-12-27 is not valid, because the driver assumed 15 mA in suspend. See [the correction](HYPEROS4.md#correction-sleep-figures-before-2026-12-27).
 
@@ -156,7 +156,7 @@ Earlier Phase 10 work (suspend, SD card, ZRAM, interconnect, cameras, `qseecom`,
 | 10.8 (`25115b6`, CI `50667936084`, `p10p`/`p10q`) | ✅ **release kernel** | `CONFIG_LOCALVERSION` plus the overlay commit: `6.12.97-sm6115-gta4lwifi-g25115b688ed7` (the CI deletes the ACK `.git` first, so no `+`). The ACK is pinned to `f95350d9` (the `ack_ref` input still overrides it). Bootconfig without `androidboot.selinux=permissive`. `tools/release/mk_release_boot.py` swaps kernel and DTB into a working boot image, drops `k612.adb` and the screen console and removes the phase 1 probe-init wrapper from the ramdisk: first stage starts at 2.4 s instead of 7.2 s, and only the boot logo shows until the boot animation. | SELinux |
 | 10.9 (One UI 9 vendor) | ✅ **SELinux enforcing** | All vendor HAL domains enforcing (graphics allocator/composer, health, audio, Bluetooth, Wi-Fi, supplicant, sensors, `rmtfs`, the init shell that starts `hexagonrpcd`). Rules in `tools/selinux/vendor_enforcing_rules.cil`, found live with `ksud sepolicy patch` and checked on 4 cold boots, one of them rebuilding the firmware links as after a data wipe. Only `hal_camera_default` stays permissive: in enforcing the libcamera HAL returns malformed results with no visible denial. Sound, Wi-Fi, Bluetooth, rotation, auto-brightness, charging, USB/MTP and PIN all work in enforcing. | camera provider in enforcing |
 
-## 🟨 Phase 11: KGSL and the Adreno driver, tested on HyperOS 4 (IN PROGRESS, 2026-12-25, branch `claude/project-thread-wop87y`)
+## 🟩 Phase 11: KGSL and the Adreno driver, tested on HyperOS 4 (DONE 2026-12-25, merged in PR #13 `a3461dd`)
 
 Goal: find out if the Qualcomm driver (KGSL + Adreno userspace) is smoother than Mesa on the Adreno 610. One kernel serves both: Mesa by default, KGSL with `msm.skip_gpu=1 msm_kgsl.enable=1`. No proprietary file is in this repository.
 
@@ -183,7 +183,7 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 | Recents | 12.8 % | 21.0 % | 5.2 / 4.0 % |
 | Opening an app | 18.2 % | 29.4 % | 21.0 / 19.6 % |
 
-### 🟨 Built, not tested on the tablet
+### 🟨 In the kernel, test missing
 
 | Step (commit, CI run) | What it does |
 |------|--------|
@@ -198,7 +198,7 @@ Late frames over the whole screen, same HyperOS 4 build and same script. The 4.1
 
 Tools: `tools/kgsl/mkboot_kgsl.py` makes both test boots from one CI artifact, `tools/kgsl/build_vendor_kgsl.sh`, `build_vendor_v3.sh` and `build_vendor_v4.sh` make the test vendors from images you already have, and `compare_vendor.sh` lists what changed between two of them.
 
-## 🟨 Phase 12: the Qualcomm camera stack (IN PROGRESS, 2026-12-25, branch `js/project-thread-t3dyj6`)
+## 🟩 Phase 12: the Qualcomm camera stack (DONE 2026-12-27, merged in PR #15 `773c17e`)
 
 Goal: run the stock camera program of the T500 (CamX, 64-bit) on 6.12, with the hardware ISP (TFE + OPE), autofocus and tuning it brings, instead of the software ISP of libcamera. The device tree in the boot image is the switch: the normal one keeps CAMSS + libcamera, `sm6115-samsung-gta4lwifi-camx.dtb` gives the cameras to the Qualcomm driver. No proprietary file is in this repository.
 
@@ -242,7 +242,7 @@ The tablet rebooted by itself 27 seconds after the camera was closed. The log sh
 ### ⬜ Open
 
 - Screen off with the camera open: the system suspended before the app closed the camera, and the sensor stayed on. `camera/patches/0006` keeps the system awake until the sensor is off; not tested on the tablet yet.
-- SELinux: the camera service is still permissive.
+- SELinux: on HyperOS 4 both cameras were approved with the camera service in enforcing (2026-12-27). The rules are not in this repository yet.
 - Why the GPU hung in the launcher.
 - Both cameras on at the same time: they share the three rails, and closing one turns the other off. The 4.19 kernel had a special case for it.
 - The other modules this model shipped with (GC5035 front, GC8034 and C8490 rear) need more changes from the 4.19 kernel.
