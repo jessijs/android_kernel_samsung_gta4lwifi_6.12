@@ -1839,13 +1839,15 @@
 				   <90 260>; /* QUSB2 PHY DP+DM */
 	};
 
-	/* who keeps the SoC up: /sys/kernel/debug/qcom_rpm_master_stats */
+	/*
+	 * who keeps the SoC up: /sys/kernel/debug/qcom_rpm_master_stats
+	 * No MPSS: reading it resets the SM-T500. TZ was never tried.
+	 */
 	rpm-master-stats {
 		compatible = "qcom,rpm-master-stats";
-		qcom,rpm-msg-ram = <&apss_master_stats>, <&mpss_master_stats>,
-				   <&adsp_master_stats>, <&cdsp_master_stats>,
-				   <&tz_master_stats>;
-		qcom,master-names = "APSS", "MPSS", "ADSP", "CDSP", "TZ";
+		qcom,rpm-msg-ram = <&apss_master_stats>, <&adsp_master_stats>,
+				   <&cdsp_master_stats>;
+		qcom,master-names = "APSS", "ADSP", "CDSP";
 	};
 };
 
@@ -1863,20 +1865,12 @@
 		reg = <0x1b8 0x48>;
 	};
 
-	mpss_master_stats: sram@1150 {
-		reg = <0x1150 0x14>;
-	};
-
 	adsp_master_stats: sram@2150 {
 		reg = <0x2150 0x14>;
 	};
 
 	cdsp_master_stats: sram@3150 {
 		reg = <0x3150 0x14>;
-	};
-
-	tz_master_stats: sram@4150 {
-		reg = <0x4150 0x14>;
 	};
 };
 
