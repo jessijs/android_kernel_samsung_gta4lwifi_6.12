@@ -1,0 +1,76 @@
+Subject: [PATCH] pmdomain: qcom: rpmpd: keep an active MX vote on gta4lwifi
+
+The 4.19 clock drivers vote for VDD_MX while GPLL9, GPLL10 and the GPU PLL run
+(up to NOMINAL). No consumer does it here: after sync_state the APSS asks for
+level 0. With the ADSP asleep and USB unplugged nothing else may hold MX, and
+the tablet resets without a panic. Keep a NOM vote in the active set. The sleep
+set stays at 0, so vmin is still possible in suspend.
+
+Suspected cause, not proven yet.
+---
+diff --git a/drivers/pmdomain/qcom/rpmpd.c b/drivers/pmdomain/qcom/rpmpd.c
+--- a/drivers/pmdomain/qcom/rpmpd.c
++++ b/drivers/pmdomain/qcom/rpmpd.c
+@@ -54,6 +54,8 @@
+ 	struct rpmpd *peer;
+ 	const bool active_only;
+ 	unsigned int corner;
++	/* lowest level voted while the APSS is awake, 0 = none */
++	unsigned int active_floor;
+ 	bool enabled;
+ 	const int res_type;
+ 	const int res_id;
+@@ -416,6 +418,7 @@
+ 	.res_type = RPMPD_RWMX,
+ 	.res_id = 0,
+ 	.key = KEY_LEVEL,
++	.active_floor = RPM_SMD_LEVEL_NOM,
+ };
+ 
+ static struct rpmpd mx_rwmx0_lvl_ao = {
+@@ -425,6 +428,7 @@
+ 	.res_type = RPMPD_RWMX,
+ 	.res_id = 0,
+ 	.key = KEY_LEVEL,
++	.active_floor = RPM_SMD_LEVEL_NOM,
+ };
+ 
+ static struct rpmpd mx_s6a_lvl_ao;
+@@ -1009,7 +1013,8 @@
+ 		to_active_sleep(peer, peer->corner, &peer_active_corner,
+ 				&peer_sleep_corner);
+ 
+-	active_corner = max(this_active_corner, peer_active_corner);
++	active_corner = max3(this_active_corner, peer_active_corner,
++			     pd->active_floor);
+ 
+ 	ret = rpmpd_send_corner(pd, QCOM_SMD_RPM_ACTIVE_STATE, active_corner);
+ 	if (ret)
+@@ -1046,7 +1051,8 @@
+ 
+ 	mutex_lock(&rpmpd_lock);
+ 
+-	ret = rpmpd_send_enable(pd, false);
++	/* a domain with a floor stays enabled */
++	ret = pd->active_floor ? 0 : rpmpd_send_enable(pd, false);
+ 	if (!ret)
+ 		pd->enabled = false;
+ 
+@@ -1155,6 +1161,17 @@
+ 		if (!pd->enabled)
+ 			pd->corner = 0;
+ 
++		/*
++		 * gta4lwifi: no consumer turns MX on, so its level was never
++		 * enabled for the APSS. Enable it here and keep the floor.
++		 */
++		if (pd->active_floor && !pd->enabled) {
++			ret = rpmpd_send_enable(pd, true);
++			if (ret)
++				dev_err(dev, "failed to enable %s: %d\n",
++					pd->pd.name, ret);
++		}
++
+ 		ret = rpmpd_aggregate_corner(pd);
+ 		if (ret)
+ 			dev_err(dev, "failed to sync %s: %d\n", pd->pd.name, ret);
