@@ -1,0 +1,168 @@
+Subject: [PATCH] clk: qcom: smd-rpm: make the sleep votes of the handoff testable
+
+The handoff at probe votes every RPM clock on, in the active and in the sleep
+set. The clock core does not know it, so clocks without a consumer keep the
+votes for good: QDSS, RF_CLK1, RF_CLK2 (and their pin votes), IPA, SNOC_PERIPH,
+SNOC_LPASS, and CE1 until its first user. 4.19 drops them in late init.
+
+clk_smd_rpm.drop_unused_sleep=1 drops the sleep votes of these clocks. The
+active votes stay. Off by default.
+
+clk_smd_rpm.xo_sleep=0 lets the sleep set drop the XO. On by default, which is
+what the always-on regulator of v8 did: with the XO released, the tablet resets
+when the APSS and the ADSP sleep together. Use it instead of that regulator.
+
+Build-tested only.
+---
+diff --git a/drivers/clk/qcom/clk-smd-rpm.c b/drivers/clk/qcom/clk-smd-rpm.c
+index 45c5255bc..a760a285d 100644
+--- a/drivers/clk/qcom/clk-smd-rpm.c
++++ b/drivers/clk/qcom/clk-smd-rpm.c
+@@ -10,6 +10,7 @@
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -186,6 +187,16 @@ struct rpm_smd_clk_desc {
+ 
+ static DEFINE_MUTEX(rpm_smd_clk_lock);
+ 
++/* Sleep tests, both safe by default. See the setters at the end of the file. */
++static const struct rpm_smd_clk_desc *rpmcc_desc;
++static bool xo_sleep = true;
++static bool drop_unused_sleep;
++
++static bool clk_smd_rpm_is_xo(const struct clk_smd_rpm *r)
++{
++	return r->rpm_res_type == QCOM_SMD_RPM_MISC_CLK && r->rpm_clk_id == 0;
++}
++
+ static int clk_smd_rpm_handoff(const struct clk_smd_rpm *r)
+ {
+ 	int ret;
+@@ -232,6 +243,9 @@ static int clk_smd_rpm_set_rate_sleep(struct clk_smd_rpm *r,
+ 		.value = cpu_to_le32(DIV_ROUND_UP(rate, 1000)), /* to kHz */
+ 	};
+ 
++	if (xo_sleep && clk_smd_rpm_is_xo(r))
++		req.value = cpu_to_le32(1);
++
+ 	return qcom_rpm_smd_write(rpmcc_smd_rpm, QCOM_SMD_RPM_SLEEP_STATE,
+ 				  r->rpm_res_type, r->rpm_clk_id, &req,
+ 				  sizeof(req));
+@@ -1233,6 +1247,101 @@ static const struct of_device_id rpm_smd_clk_match_table[] = {
+ };
+ MODULE_DEVICE_TABLE(of, rpm_smd_clk_match_table);
+ 
++/*
++ * clk_smd_rpm_handoff() votes every clock on, at the highest rate, in the
++ * active and in the sleep set. A clock that never gets a consumer keeps both
++ * votes for good, because the clk core does not know that it is on. The 4.19
++ * kernel drops them in late init (CLK_ENABLE_HAND_OFF).
++ *
++ * Drop only the sleep vote, so nothing changes while the APSS is awake, and
++ * only of clocks nobody holds. A clock with a consumer is voted as usual.
++ */
++static int clk_smd_rpm_vote_unused_sleep(bool drop)
++{
++	size_t i;
++	int ret, err = 0;
++
++	for (i = 0; i < rpmcc_desc->num_clks; i++) {
++		struct clk_smd_rpm *r = rpmcc_desc->clks[i];
++		struct clk_smd_rpm_req req;
++
++		if (!r || r->active_only || clk_smd_rpm_is_xo(r) ||
++		    r->enabled || r->peer->enabled)
++			continue;
++
++		req.key = cpu_to_le32(r->rpm_key);
++		req.nbytes = cpu_to_le32(sizeof(u32));
++		req.value = cpu_to_le32(drop ? 0 : r->branch ? 1 : INT_MAX);
++		ret = qcom_rpm_smd_write(rpmcc_smd_rpm, QCOM_SMD_RPM_SLEEP_STATE,
++					 r->rpm_res_type, r->rpm_clk_id, &req,
++					 sizeof(req));
++		pr_info("clk-smd-rpm: %s sleep=%u: %d\n", clk_hw_get_name(&r->hw),
++			le32_to_cpu(req.value), ret);
++		if (ret)
++			err = ret;
++	}
++
++	return err;
++}
++
++static int drop_unused_sleep_set(const char *val, const struct kernel_param *kp)
++{
++	bool new;
++	int ret = kstrtobool(val, &new);
++
++	if (ret)
++		return ret;
++
++	guard(mutex)(&rpm_smd_clk_lock);
++	if (!rpmcc_desc)
++		return -ENODEV;
++
++	ret = clk_smd_rpm_vote_unused_sleep(new);
++	if (!ret)
++		drop_unused_sleep = new;
++	return ret;
++}
++
++static const struct kernel_param_ops drop_unused_sleep_ops = {
++	.set = drop_unused_sleep_set,
++	.get = param_get_bool,
++};
++module_param_cb(drop_unused_sleep, &drop_unused_sleep_ops, &drop_unused_sleep, 0644);
++MODULE_PARM_DESC(drop_unused_sleep, "Drop the sleep votes of clocks without a consumer");
++
++/* Replaces the always-on regulator-fixed-clock that held bi_tcxo in sleep. */
++static int xo_sleep_set(const char *val, const struct kernel_param *kp)
++{
++	struct clk_smd_rpm *xo;
++	bool new, old;
++	int ret = kstrtobool(val, &new);
++
++	if (ret)
++		return ret;
++
++	guard(mutex)(&rpm_smd_clk_lock);
++	if (!rpmcc_desc)
++		return -ENODEV;
++
++	xo = rpmcc_desc->clks[RPM_SMD_XO_CLK_SRC];
++	if (!xo || !clk_smd_rpm_is_xo(xo))
++		return -ENODEV;
++
++	old = xo_sleep;
++	xo_sleep = new;
++	ret = clk_smd_rpm_set_rate_sleep(xo, xo->enabled);
++	if (ret)
++		xo_sleep = old;
++	return ret;
++}
++
++static const struct kernel_param_ops xo_sleep_ops = {
++	.set = xo_sleep_set,
++	.get = param_get_bool,
++};
++module_param_cb(xo_sleep, &xo_sleep_ops, &xo_sleep, 0644);
++MODULE_PARM_DESC(xo_sleep, "Keep the XO voted on in the sleep set");
++
+ static struct clk_hw *qcom_smdrpm_clk_hw_get(struct of_phandle_args *clkspec,
+ 					     void *data)
+ {
+@@ -1319,6 +1428,10 @@ static int rpm_smd_clk_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err;
+ 
++	mutex_lock(&rpm_smd_clk_lock);
++	rpmcc_desc = desc;
++	mutex_unlock(&rpm_smd_clk_lock);
++
+ 	icc_pdev = platform_device_register_data(pdev->dev.parent,
+ 						 "icc_smd_rpm", -1, NULL, 0);
+ 	if (IS_ERR(icc_pdev)) {
